@@ -14,6 +14,8 @@
 //      decided from old data; a line tried 3 times in 3 days (the shared ledger) is left for a person
 //   4. PATCH salesOrdersForOrderHub/OPS:{order} { lines: [{ FulfillLineId, OrderedQuantity: 0, CancelReason: 'OUT OF STOCK' }] }
 //   5. read again after 2.5 s: a sent line is DONE only when it now reads Cancelled (or is gone), else FAILED.
+// Every step is announced as the DOM event `wms-autopilot` (detail {type: start | plan | order | line | end, runId, pod, date …})
+// so another screen (the WMS alerts dialog) can show each line's status live; run() resolves with the run's summary.
 // Max lines per run (safety); the AI kill switch (AI Digital Employee › Control) stops it; every order is audited
 // (aiAudit, source WMS_AUTOPILOT). "Check (no cancel)" = steps 1-2 only, listed in "Would be cancelled now".
 // DuckDB (the WMS 2.0 file through w2Put, best effort): runs and lines also go to w2_runs / w2_cancel_log, so the
@@ -252,6 +254,15 @@
         });
         return plan;
     }
+    /** The lines a run is about to send, per order, for the `plan` event (the same keys the alerts use: order + W2CR.key). */
+    function planEvent(cands) {
+        var out = [];
+        cands.forEach(function (c) {
+            c.set.lines.forEach(function (x) { out.push({ order: c.order_number, trip_id: c.trip_id, key: R.key(x.line), line_number: R.lineNum(x.line), item: R.lineItem(x.line), status_before: R.lineStatus(x.line), fid: String(R.fid(x.line) || ''), via: x.via, child_of: x.childOf ? String(x.childOf) : '' }); });
+            c.set.noId.forEach(function (l) { out.push({ order: c.order_number, trip_id: c.trip_id, key: R.key(l), line_number: R.lineNum(l), item: R.lineItem(l), status_before: R.lineStatus(l), fid: '', via: 'MAIN', child_of: '' }); });
+        });
+        return out;
+    }
     /** Check (no cancel): the lines that would be cancelled now for the date on screen. */
     function check() {
         if (st.loadingPlan) return Promise.resolve();
@@ -273,23 +284,26 @@
     }
 
     // ─── one run ───────────────────────────────────────────────────────────────
-    /** opts: {manual, dates} */
+    /** opts: {manual, dates} → resolves with the summary {runId, orders, lines, done, failed, skipped, nothing, dates, notes, err, ms}. */
     function run(opts) {
         opts = opts || {};
         if (A.running) return A.running;
         if (!R) return Promise.reject(new Error('cancel-rules.js is not loaded'));
-        var pod = st.pod, runId = 'AP' + Date.now().toString(36).toUpperCase(), t0 = Date.now(), started = now();
-        var sum = { orders: 0, lines: 0, done: 0, failed: 0, skipped: 0, nothing: 0, dry: false, dates: [], notes: [] }, rows = [];
+        var pod = st.pod, runId = 'AP' + Date.now().toString(36).toUpperCase(), t0 = Date.now(), started = now(), dates = opts.dates || datesOf(st.settings);
+        var sum = { runId: runId, orders: 0, lines: 0, done: 0, failed: 0, skipped: 0, nothing: 0, dry: false, dates: [], notes: [] }, rows = [];
         var label = 'Autopilot run (' + pod + ')';
         A.stopping = false;
         var say = function (t) { A.status = label + ' · ' + t; paintStatus(); };
+        var emit = function (type, d) { try { document.dispatchEvent(new CustomEvent('wms-autopilot', { detail: Object.assign({ type: type, runId: runId, pod: pod, at: now() }, d || {}) })); } catch (e) { /* a listener failing never stops the run */ } };
+        A.runId = runId;
+        emit('start', { dates: dates.slice(), manual: !!opts.manual });
         say('starting');
         A.running = host({ action: 'aiControlStatus' }, 15000).catch(function () { return null; }).then(function (ctl) {
             if (ctl && ctl.enabled === false) throw new Error('The AI is paused in AI Digital Employee › Control' + (ctl.reason ? ' (' + ctl.reason + ')' : '') + ' — the autopilot does nothing until it is resumed.');
             return lease();
         }).then(function (mine) {
             if (!mine) throw new Error('Another PC is running the autopilot (' + holderText() + ').');
-            sum.dates = opts.dates || datesOf(st.settings);
+            sum.dates = dates;
             return gw("SELECT fulfill_line_id, COUNT(*) AS tries FROM wms_w2_cancel_log WHERE pod = " + lit(pod) + " AND result IN ('DONE', 'FAILED') AND logged_at >= SYSDATE - 3 GROUP BY fulfill_line_id", 20000)
                 .then(function (tr) { var m = {}; tr.forEach(function (x) { m[String(x.FULFILL_LINE_ID)] = +x.TRIES || 0; }); return m; }).catch(function () { return {}; });
         }).then(function (tries) {
@@ -302,26 +316,31 @@
                 c.failed.forEach(function (f) { sum.notes.push('trip ' + f); });
                 if (date === st.date) { st.plan = planRows(c.cands); st.planAt = now(); st.planTrips = c.trips.length; paintPlan(); }
                 var cands = c.cands.filter(function (x) { return x.set.lines.length || x.set.noId.length; });
+                emit('plan', { date: date, trips: c.trips.length, orders: cands.length, failed: c.failed.slice(), lines: planEvent(cands) });
                 if (!cands.length) { sum.notes.push(date + ': nothing to cancel'); return; }
                 var i = 0;
                 return cands.reduce(function (p, cnd) {
                     return p.then(function () {
                         if (A.stopping) return;
                         if (sum.lines >= maxLines()) { sum.notes.push('stopped at the limit of ' + maxLines() + ' line(s) per run'); A.stopping = true; return; }
-                        say(date + ': order ' + (++i) + ' of ' + cands.length + ' (' + cnd.order_number + ')');
+                        i++; say(date + ': order ' + i + ' of ' + cands.length + ' (' + cnd.order_number + ')');
+                        cnd.i = i; cnd.n = cands.length;
                         return doOrder(date, cnd, c.bogo, tries);
                     });
                 }, Promise.resolve());
             });
         }
         function logRow(date, c, x, result, message, response) {
-            var l = x.line || x;
-            rows.push({ pod: pod, run_id: runId, ts: now(), pc: pc(), by_user: user(), trip_date: date, trip_id: c.trip_id, order_number: c.order_number,
+            var l = x.line || x, row = { pod: pod, run_id: runId, ts: now(), pc: pc(), by_user: user(), trip_date: date, trip_id: c.trip_id, order_number: c.order_number,
                 line_number: R.lineNum(l), item: R.lineItem(l), status_before: R.lineStatus(l), fulfill_line_id: String(R.fid(l) || ''), via: x.via || 'MAIN',
-                result: result, message: String(message || '').slice(0, 900), response: response ? String(typeof response === 'string' ? response : JSON.stringify(response)).slice(0, 1800) : '' });
+                result: result, message: String(message || '').slice(0, 900), response: response ? String(typeof response === 'string' ? response : JSON.stringify(response)).slice(0, 1800) : '' };
+            rows.push(row);
+            emit('line', { date: date, trip_id: c.trip_id, order: c.order_number, key: result === 'NOTHING' ? '' : R.key(l), line_number: row.line_number, item: row.item, status_before: row.status_before, fid: row.fulfill_line_id, via: row.via, child_of: x.childOf ? String(x.childOf) : '', result: result, message: row.message });
         }
+        function phase(date, c, p, message) { emit('order', { date: date, trip_id: c.trip_id, order: c.order_number, i: c.i || 0, n: c.n || 0, phase: p, message: message || '' }); }
         function doOrder(date, c, bg, tries) {
             sum.orders++;
+            phase(date, c, 'reading');
             return lease().then(function (mine) {
                 if (!mine) { A.stopping = true; throw new Error('lost the lease to ' + (st.lease && st.lease.HOLDER)); }
                 return liveLines(pod, c.trip_id, c.order_number);
@@ -334,9 +353,11 @@
                     if (t >= 3) { logRow(date, c, x, 'SKIPPED', 'tried ' + t + ' times already — left for a person (order details)'); sum.skipped++; return false; }
                     return true;
                 });
-                if (!send.length) { if (!set.lines.length) { sum.nothing++; logRow(date, c, { line: {}, via: '' }, 'NOTHING', 'live re-check: no line to cancel any more'); } return; }
+                if (!send.length) { if (!set.lines.length && !set.noId.length) { sum.nothing++; logRow(date, c, { line: {}, via: '' }, 'NOTHING', 'live re-check: no line to cancel any more'); } return; }
+                phase(date, c, 'sending', send.length + ' line(s)');
                 return fusionPatch(pod, c.order_number, R.body(send)).then(function (res) { return { res: res, err: R.patchError(res) }; }, function (e) { return { res: null, err: String(e && e.message || e) }; }).then(function (out) {
                     if (out.err) { send.forEach(function (x) { logRow(date, c, x, 'FAILED', 'Fusion: ' + out.err, out.res); sum.failed++; sum.lines++; }); return; }
+                    phase(date, c, 'checking');
                     return sleep(2500).then(function () { return liveLines(pod, c.trip_id, c.order_number); }).then(function (after) {
                         var nowSt = {}; after.forEach(function (l) { nowSt[String(R.fid(l))] = R.lineStatus(l); });
                         send.forEach(function (x) {
@@ -350,7 +371,7 @@
                     var ok = mine.filter(function (r) { return r.result === 'DONE'; }).length, bad = mine.filter(function (r) { return r.result === 'FAILED'; }).length;
                     return audit({ actionKey: 'cancel_lines', outcome: bad ? (ok ? 'PARTIAL' : 'FAILED') : 'OK', instance: pod, refId: 'TRIP:' + c.trip_id + ' RUN:' + runId, target: c.order_number, detail: ok + ' line(s) cancelled, ' + bad + ' failed (Scheduled / Manual Reservation, OUT OF STOCK) — WMS autopilot' });
                 });
-            }).catch(function (e) { sum.notes.push(c.order_number + ': ' + (e && e.message || e)); });
+            }).then(function () { phase(date, c, 'done'); }, function (e) { var m = String(e && e.message || e); sum.notes.push(c.order_number + ': ' + m); phase(date, c, 'error', m); });
         }
         function finish(err) {
             var ms = Date.now() - t0, ended = now();
@@ -366,10 +387,13 @@
                 if (!err) release();
                 var msg = label + ': ' + (err ? err : sum.done + ' line(s) cancelled' + (sum.failed ? ', ' + sum.failed + ' failed' : '') + (sum.skipped ? ', ' + sum.skipped + ' skipped' : '') + ' on ' + sum.orders + ' order(s)') + ' · ' + Math.round(ms / 1000) + ' s';
                 A.status = msg; A.lastRun = { at: ended, msg: msg, err: err, sum: sum };
+                var stopped = A.stopping;
                 A.running = null; A.stopping = false;
+                sum.err = err || ''; sum.ms = ms; sum.stopped = !!stopped;
+                emit('end', { dates: sum.dates, sum: sum, err: err || '', ms: ms, stopped: !!stopped, msg: msg });
                 if (opts.manual) note(msg, err || sum.failed ? 'warning' : 'success');
                 audit({ actionKey: 'autopilot_run', outcome: err ? 'STOPPED' : sum.failed ? 'PARTIAL' : 'OK', instance: pod, refId: 'RUN:' + runId, target: sum.dates.join(','), detail: text });
-                return loadLists().then(paint);
+                return loadLists().then(paint).then(function () { return sum; }, function () { return sum; });
             });
         }
         return A.running;
@@ -575,7 +599,16 @@
             DB.probe();
             refresh();
         },
-        check: check, run: run, state: st, live: A, settings: function () { return st.settings; }, lease: lease, candidates: candidates
+        check: check, run: run, state: st, live: A, settings: function () { return st.settings; }, lease: lease, candidates: candidates,
+        /** Stop the run in hand after the order it is on. */
+        stop: function () { if (!A.running) return false; A.stopping = true; A.status = 'Stopping after the order in hand…'; paintStatus(); return true; },
+        /** Every ledger row of one trip date on one instance (any PC, any run; newest first) — what was cancelled, failed or skipped. */
+        ledger: function (pod, date) {
+            return ensure().then(function () {
+                return gw("SELECT log_id, run_id, TO_CHAR(logged_at, 'YYYY-MM-DD HH24:MI:SS') AS logged, TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS') AS db_now, pc_name, app_user, trip_id, order_number, line_number, item, status_before, fulfill_line_id, via, result, message " +
+                    "FROM wms_w2_cancel_log WHERE pod = " + lit(pod) + " AND trip_date = " + lit(date) + " AND result IN ('DONE', 'FAILED', 'SKIPPED', 'NOTHING') ORDER BY log_id DESC FETCH FIRST 3000 ROWS ONLY", 3000);
+            });
+        }
     };
     function hook() {
         var orig = window.navigateToPage;

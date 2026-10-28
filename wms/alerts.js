@@ -13,6 +13,10 @@
 // category with a grid, filter, CSV and the actions (open the trip, the order dialog, Interface to MRA, the autopilot page),
 // a Date + Search for ANY date (live read, kept in DuckDB) and the period select 15 / 30 / 45 / 60 / 120 min (this PC).
 // Opening the dialog draws the date from memory, else from DuckDB (as of …); Search / Check now read APEX again.
+// Pending cancellations: "Cancel these n lines now" runs the cancellation autopilot for the date; its `wms-autopilot` events give
+// every line a live status (waiting → reading / sending / checking → cancelled / failed / skipped / not needed / not sent), a run
+// card with the counts and a stacked bar, and after the run the date's Cancellation log (the shared APEX ledger WMS_W2_CANCEL_LOG,
+// any PC, latest try per line) — so the lines that left the pending list are still shown with what happened to them.
 // ============================================================================
 (function () {
     'use strict';
@@ -78,9 +82,13 @@
         running: false, step: '', open: false, pod: curInstance(),
         last: {},                       // pod|date → the latest result {pod, date, items, summary, at, trips, orders, errors, src}
         lastRun: ls(KEY + '.run') || {},// pod → the auto run: {at, summary (both dates added up), dates}
-        view: { date: today(), tab: 'CANCEL', grep: '' },
-        busy: {}, live: {}, timer: null
+        view: { date: today(), tab: 'CANCEL', grep: '', csub: 'pending', lf: 'all' },
+        busy: {}, live: {}, timer: null,
+        cx: ls(KEY + '.cx') || {},      // pod|date → the latest cancellation run seen on this PC (live, then kept)
+        log: {},                        // pod|date → {rows, at, err, loading, off} the APEX ledger of the date
+        ownKeys: {}                     // pod|date → true while a run started from this dialog is going
     };
+    Object.keys(st.cx).forEach(function (k) { var c = st.cx[k]; if (c && c.running) { c.running = false; c.err = c.err || 'the WMS was closed during the run'; } });
     if (EVERY.indexOf(+st.settings.every) < 0) st.settings.every = DEFAULTS.every;
     function save() { ls(KEY, st.settings); }
     function keyOf(pod, date) { return pod + '|' + date; }
@@ -278,11 +286,14 @@
         if (!st.open) { st.open = true; st.view.grep = ''; if (window.wmsTripDate) st.view.date = window.wmsTripDate.get(); }   // opens on the toolbar's trip date
         render();
         if (!current()) showDate(st.view.date);
+        loadLog(st.pod, st.view.date, true);
     }
     function close() { st.open = false; var d = document.getElementById('wa-dlg'); if (d) d.remove(); }
     /** The date on screen: from memory, else this PC's DuckDB (as of …); nothing kept = says so (Search reads live). */
     function showDate(date) {
-        st.view.date = date; st.view.grep = '';
+        st.view.date = date; st.view.grep = ''; st.view.lf = 'all';
+        if (!cxOf() || !cxOf().running) st.view.csub = 'pending';
+        loadLog(st.pod, date);
         var k = keyOf(st.pod, date);
         if (st.last[k]) { render(); return Promise.resolve(); }
         st.busy.load = true; render();
@@ -294,6 +305,7 @@
         date = date || st.view.date; st.view.date = date; st.view.grep = '';
         if (!hosted()) { note('Open this inside the Gray\'s WMS app.', 'warning'); render(); return Promise.resolve(); }
         st.busy.search = true; st.searchErr = ''; render();
+        loadLog(st.pod, date, true);
         return check(st.pod, date, 'SEARCH', function () { paintStep(); }).then(function () {}, function (e) { st.searchErr = e && e.message || String(e); })
             .then(function () { st.busy.search = false; render(); });
     }
@@ -328,7 +340,11 @@
     };
     function rowHtml(it) {
         var k = it.kind, b = ' <button class="wa-btn light sm" title="Open the trip" onclick="WmsAlerts.trip(' + jsArg(it.trip_id) + ')"><i class="fas fa-truck"></i></button>';
-        if (k === 'CANCEL') return '<tr><td>' + tripLink(it) + '</td><td>' + orderLink(it) + '</td><td title="' + esc(it.customer) + '">' + esc(it.customer) + '</td><td>' + esc(it.line_number) + '</td><td>' + esc(it.item) + '</td><td>' + statusPill(it.status) + '</td><td>' + esc(it.via === 'MAIN' ? 'main line' : it.via + ' of ' + it.child_of) + (it.fid ? '' : ' · <span class="wa-s red">no id</span>') + '</td><td>' + sinceHtml(it) + '</td><td>' + b + '</td></tr>';
+        if (k === 'CANCEL') {
+            var cx = cxOf(), rec = cx ? cx.lines[lkey(it.order_number, lineKeyOf(it))] : null, cur = cx && cx.running && cx.cur === it.order_number;
+            return '<tr' + (cur ? ' class="wa-cur"' : rec && rec.result === 'DONE' ? ' class="wa-gone"' : '') + '><td>' + tripLink(it) + '</td><td>' + orderLink(it) + '</td><td title="' + esc(it.customer) + '">' + esc(it.customer) + '</td><td>' + esc(it.line_number) + '</td><td>' + esc(it.item) + '</td><td>' + statusPill(it.status) + '</td><td>' + esc(it.via === 'MAIN' ? 'main line' : it.via + ' of ' + it.child_of) + (it.fid ? '' : ' · <span class="wa-s red">no id</span>') + '</td><td>' + sinceHtml(it) + '</td>' +
+                (cx ? '<td class="wa-res">' + resultCell(cx, rec, it.order_number) + '</td>' : '') + '<td>' + b + '</td></tr>';
+        }
         if (k === 'PICKER') return '<tr><td>' + tripLink(it) + '</td><td>' + esc(it.lorry) + '</td><td>' + orderLink(it) + '</td><td title="' + esc(it.customer) + '">' + esc(it.customer) + '</td><td>' + esc(it.order_type) + '</td><td>' + statusPill(it.status) + '</td><td>' + (it.released ? '<span class="wa-s green">released</span>' : '<span class="wa-s grey">not released</span>') + '</td><td>' + sinceHtml(it) + '</td><td>' + b.replace('Open the trip', 'Open the trip — Assign Picker') + '</td></tr>';
         if (k === 'MRA') return '<tr><td>' + tripLink(it) + '</td><td>' + orderLink(it) + '</td><td title="' + esc(it.customer) + '">' + esc(it.customer) + '</td><td>' + mraPill(it) + '</td><td>' + (it.printed ? '<span class="wa-s green">printed</span>' : '<span class="wa-s grey">no</span>') + '</td><td class="wrap" title="' + esc(it.detail) + '">' + esc(it.detail) + '</td><td>' + sinceHtml(it) + '</td><td>' +
             (it.status === 'SUCCESS' || it.status === 'ALREADY_DONE' ? '<span class="wa-s green"><i class="fas fa-check"></i> done</span>' : '<button class="wa-btn sm' + (it.status === 'FAILED' ? ' red' : '') + '" ' + (st.live[it.key] ? 'disabled' : '') + ' onclick="WmsAlerts.mra([' + jsArg(it.key) + '])"><i class="fas fa-paper-plane"></i> ' + (it.status === 'FAILED' ? 'Retry' : 'Interface') + '</button>') +
@@ -338,7 +354,12 @@
     function tabTools(kind, list) {
         var r = current(), h = '<div class="wa-tools"><input type="text" id="wa-grep" placeholder="Filter these rows…" value="' + esc(st.view.grep) + '"><span style="font-size:12px;color:#64748b;">' + list.length + ' of ' + (r ? r.summary[kind].n : 0) + '</span>';
         h += '<button class="wa-btn light sm" onclick="WmsAlerts.csv()"><i class="fas fa-file-csv"></i> CSV</button><span class="wa-sep" style="flex:1"></span>';
-        if (kind === 'CANCEL') h += (list.length && window.WmsAutopilot ? '<button class="wa-btn red sm" ' + (st.busy.cancel ? 'disabled' : '') + ' onclick="WmsAlerts.cancelNow()" title="Run the cancellation autopilot for this date now: every order is read live again and only the lines still Scheduled / Manual Reservation are cancelled in Fusion"><i class="fas fa-ban"></i> ' + (st.busy.cancel ? 'Cancelling…' : 'Cancel these ' + r.summary.CANCEL.n + ' lines now') + '</button>' : '') + '<button class="wa-btn light sm" onclick="WmsAlerts.page(\'cancel-autopilot\')"><i class="fas fa-robot"></i> Open Cancellation autopilot</button>';
+        if (kind === 'CANCEL') {
+            var cx = cxOf(), going = !!(cx && cx.running);
+            if (going) h += '<button class="wa-btn red sm" disabled><i class="fas fa-spinner fa-spin"></i> Cancelling… ' + (cx.n ? 'order ' + Math.max(cx.i, 1) + ' of ' + cx.n : '') + '</button>';
+            else if (r && r.summary.CANCEL.n && window.WmsAutopilot) h += '<button class="wa-btn red sm" ' + (st.busy.cancel || st.busy.search ? 'disabled' : '') + ' onclick="WmsAlerts.cancelNow()" title="Run the cancellation autopilot for this date now: every order is read live again and only the lines still Scheduled / Manual Reservation are cancelled in Fusion — each line shows its result"><i class="fas fa-ban"></i> ' + (st.busy.cancel ? 'Cancelling…' : 'Cancel these ' + r.summary.CANCEL.n + ' lines now') + '</button>';
+            h += '<button class="wa-btn light sm" onclick="WmsAlerts.page(\'cancel-autopilot\')"><i class="fas fa-robot"></i> Open Cancellation autopilot</button>';
+        }
         if (kind === 'PICKER') h += '<span style="font-size:12px;color:#64748b;">Open the trip to assign a picker</span>';
         if (kind === 'MRA') { var open_ = list.filter(function (it) { return it.status !== 'SUCCESS' && it.status !== 'ALREADY_DONE' && !st.live[it.key]; }); h += '<button class="wa-btn sm" ' + (open_.length ? '' : 'disabled') + ' onclick="WmsAlerts.mra()"><i class="fas fa-paper-plane"></i> Interface all ' + open_.length + '</button><button class="wa-btn light sm" onclick="WmsAlerts.page(\'mra-interface\')"><i class="fas fa-file-invoice"></i> Open MRA Interface</button>'; }
         if (kind === 'ERROR') h += '<span style="font-size:12px;color:#64748b;">A main line cancelled while its BOGO free item / sub-line is still open or closed — fix the lines in the order dialog</span>';
@@ -352,16 +373,32 @@
         var list = shown(), h = '<div class="wa-note">' + (r.src === 'db' ? '<i class="fas fa-database" style="color:#4f46e5"></i> from this PC\'s DuckDB as of <b>' + esc(r.at.replace('T', ' ').slice(0, 16)) + '</b> — Search reads APEX again' : '<i class="fas fa-sync-alt" style="color:#16a34a"></i> read ' + esc(ago(r.at)) + (r.ms ? ' in ' + Math.round(r.ms / 1000) + ' s' : '')) +
             ' · <b>' + r.trips + '</b> trip' + (r.trips === 1 ? '' : 's') + ', <b>' + r.orders + '</b> sales order' + (r.orders === 1 ? '' : 's') + (r.hidden && (r.hidden.store || r.hidden.cancelled) ? ' (' + [r.hidden.store ? r.hidden.store + ' store / van' : '', r.hidden.cancelled ? r.hidden.cancelled + ' cancelled' : ''].filter(Boolean).join(', ') + ' left out)' : '') +
             (r.errors && r.errors.length ? ' · <span style="color:#b91c1c" title="' + esc(r.errors.join('\n')) + '"><i class="fas fa-exclamation-triangle"></i> ' + r.errors.length + ' read error' + (r.errors.length === 1 ? '' : 's') + '</span>' : '') + '</div>';
+        if (kind === 'CANCEL') {
+            var cx = cxOf(); if (cx) h += runCard(cx);
+            h += subTabs(r);
+            if (st.view.csub === 'log') return h + logHtml();
+        }
         h += tabTools(kind, list);
-        if (!list.length) return h + '<div class="wa-empty"><i class="fas fa-check-circle"></i> ' + (tokens().length ? 'nothing matches the filter' : esc(A.message(kind, r.summary))) + '</div>';
-        return h + '<div style="overflow:auto;max-height:52vh;"><table class="wa-grid"><thead><tr>' + HEAD[kind].map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>' + list.map(rowHtml).join('') + '</tbody></table></div>';
+        if (!list.length) {
+            var done = kind === 'CANCEL' && !tokens().length ? logStats(logLatest()).DONE : 0;
+            return h + '<div class="wa-empty"><i class="fas fa-check-circle"></i> ' + (tokens().length ? 'nothing matches the filter' : esc(A.message(kind, r.summary))) +
+                (done ? '<div class="wa-done-note"><b>' + done + '</b> line' + (done === 1 ? ' was' : 's were') + ' cancelled for ' + esc(dayWord(st.view.date)) + ' — <a class="lnk" onclick="WmsAlerts.csub(\'log\')">see each line in the cancellation log</a></div>' : '') + '</div>';
+        }
+        var head = HEAD[kind].slice(); if (kind === 'CANCEL' && cxOf()) head.splice(head.length - 1, 0, 'Result');
+        return h + '<div class="wa-scroll"><table class="wa-grid"><thead><tr>' + head.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>' + list.map(rowHtml).join('') + '</tbody></table></div>';
     }
     function render() {
         if (!st.open) return;
+        var g0 = document.getElementById('wa-grep'), gf = !!(g0 && document.activeElement === g0), gp = gf ? g0.selectionStart : 0, sc0 = document.querySelector('#wa-body .wa-scroll'), top0 = sc0 ? sc0.scrollTop : 0;
         var dlg = document.getElementById('wa-dlg');
         if (!dlg) { dlg = document.createElement('div'); dlg.id = 'wa-dlg'; dlg.className = 'wa-dlg'; document.body.appendChild(dlg); dlg.addEventListener('click', function (e) { if (e.target === dlg) close(); }); }
         var r = current(), run = st.lastRun[st.pod], t = today(), tm = addDays(t, 1), s = st.settings;
-        var tabs = A.KINDS.map(function (k) { var n = r ? r.summary[k.id].n : 0; return '<button class="wa-tab' + (st.view.tab === k.id ? ' on' : '') + '" data-tab="' + k.id + '" style="--wa-c:' + k.color + '"><i class="fas ' + k.icon + '" style="color:' + k.color + '"></i> ' + esc(k.label) + ' <span class="n' + (n ? ' has' : '') + '">' + n + '</span></button>'; }).join('');
+        var cxNow = cxOf(), doneN = logStats(logLatest()).DONE;
+        var tabs = A.KINDS.map(function (k) {
+            var n = r ? r.summary[k.id].n : 0, extra = '';
+            if (k.id === 'CANCEL') extra = (cxNow && cxNow.running ? ' <i class="fas fa-spinner fa-spin" style="color:#dc2626" title="cancelling now"></i>' : '') + (doneN ? ' <span class="n ok" title="' + doneN + ' line(s) cancelled for this date">✓ ' + doneN + '</span>' : '');
+            return '<button class="wa-tab' + (st.view.tab === k.id ? ' on' : '') + '" data-tab="' + k.id + '" style="--wa-c:' + k.color + '"><i class="fas ' + k.icon + '" style="color:' + k.color + '"></i> ' + esc(k.label) + ' <span class="n' + (n ? ' has' : '') + '">' + n + '</span>' + extra + '</button>';
+        }).join('');
         dlg.innerHTML = '<div class="wa-box" role="dialog" aria-label="WMS alerts">' +
             '<div class="wa-head"><h3><i class="fas fa-satellite-dish"></i> WMS alerts <span class="wa-pod">' + esc(st.pod) + '</span></h3>' +
             '<span class="wa-when" id="wa-when">' + (st.running ? '<i class="fas fa-spinner fa-spin"></i> checking… ' + esc(st.step) : run && run.at ? 'last check ' + esc(ago(run.at)) + ' · next ' + esc(nextIn()) : 'not checked yet') + '</span>' +
@@ -378,10 +415,12 @@
             '<div class="wa-tabs">' + tabs + '</div><div class="wa-body" id="wa-body">' + bodyHtml() + '</div>' +
             '<div class="wa-foot"><span><i class="fas fa-bell"></i> one bell card per category after every check · the counts are for ' + esc(dayWord(st.view.date)) + ' on ' + esc(st.pod) + '</span><span class="wa-sep"></span><span>' + (DB.on() ? '<i class="fas fa-database" style="color:#4f46e5"></i> findings kept on this PC' : DB.host === false ? 'no DuckDB on this build — nothing kept' : '') + '</span></div></div>';
         wire(dlg);
+        var sc1 = dlg.querySelector('#wa-body .wa-scroll'); if (sc1 && top0) sc1.scrollTop = top0;
+        if (gf) { var g1 = document.getElementById('wa-grep'); if (g1) { g1.focus(); try { g1.setSelectionRange(gp, gp); } catch (e) { /* ok */ } } }
     }
     function wire(dlg) {
         dlg.querySelector('#wa-close').onclick = close;
-        dlg.querySelectorAll('.wa-tab').forEach(function (b) { b.onclick = function () { st.view.tab = b.getAttribute('data-tab'); st.view.grep = ''; render(); }; });
+        dlg.querySelectorAll('.wa-tab').forEach(function (b) { b.onclick = function () { st.view.tab = b.getAttribute('data-tab'); st.view.grep = ''; render(); if (st.view.tab === 'CANCEL') loadLog(st.pod, st.view.date); }; });
         dlg.querySelectorAll('.wa-chip').forEach(function (b) { b.onclick = function () { showDate(b.getAttribute('data-d')); }; });
         dlg.querySelector('#wa-date').onchange = function () { if (this.value) showDate(this.value); };
         dlg.querySelector('#wa-search').onclick = function () { var v = dlg.querySelector('#wa-date').value; if (v) search(v); };
@@ -390,7 +429,15 @@
         dlg.querySelector('#wa-now').onclick = function () { runAuto(true).then(function () { if (st.open) render(); }); render(); };
         wireBody();
     }
-    function wireBody() { var g = document.getElementById('wa-grep'); if (g && !g.onfocusSet) { g.onfocusSet = true; g.oninput = function () { st.view.grep = this.value; var pos = this.selectionStart, body = document.getElementById('wa-body'); if (body) { body.innerHTML = bodyHtml(); var n = document.getElementById('wa-grep'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } wireBody(); } }; } }
+    function wireBody() { var g = document.getElementById('wa-grep'); if (g && !g.onfocusSet) { g.onfocusSet = true; g.oninput = function () { st.view.grep = this.value; repaintBody(); }; } }
+    /** The body drawn again in place: the filter box keeps its focus and caret, the grid its scroll position. */
+    function repaintBody() {
+        var body = document.getElementById('wa-body'); if (!body || !st.open) return;
+        var g = document.getElementById('wa-grep'), focus = !!(g && document.activeElement === g), pos = focus ? g.selectionStart : 0, sc = body.querySelector('.wa-scroll'), top = sc ? sc.scrollTop : 0;
+        body.innerHTML = bodyHtml(); wireBody();
+        var sc2 = body.querySelector('.wa-scroll'); if (sc2) sc2.scrollTop = top;
+        if (focus) { var n = document.getElementById('wa-grep'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* ok */ } } }
+    }
 
     // ─── actions ───────────────────────────────────────────────────────────────
     function itemOf(key) { var r = current(); if (!r) return null; for (var i = 0; i < r.items.length; i++) if (r.items[i].key === key) return r.items[i]; return null; }
@@ -436,6 +483,7 @@
         });
     }
     function csv() {
+        if (st.view.tab === 'CANCEL' && st.view.csub === 'log') return logCsv();
         var list = shown(), kind = st.view.tab; if (!list.length) return;
         var cols = ['trip_id', 'lorry', 'trip_date', 'order_number', 'customer', 'order_type', 'line_number', 'item', 'status', 'detail', 'via', 'child_of', 'child_line', 'child_item', 'child_status', 'first_seen'];
         var q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
@@ -449,19 +497,276 @@
         new MutationObserver(function () { var p = curInstance(); if (p !== st.pod) { st.pod = p; paintBtn(); if (st.open) { render(); if (!current()) showDate(st.view.date); } } }).observe(el, { childList: true, characterData: true, subtree: true });
     })();
 
-    /** The autopilot run for the date on screen (kill switch, lease, live re-check, PATCH, ledger, audit — all the autopilot's), then the date is checked again. */
+    // ─── cancellation runs: every line's status, live (the autopilot announces each step as the `wms-autopilot` event) ───
+    var RES = {
+        WAIT: { t: 'waiting', c: 'grey', i: 'fa-hourglass-half' },
+        DONE: { t: 'cancelled', c: 'green', i: 'fa-check' },
+        FAILED: { t: 'failed', c: 'red', i: 'fa-times' },
+        ERROR: { t: 'error', c: 'red', i: 'fa-exclamation-triangle' },
+        SKIPPED: { t: 'skipped', c: 'amber', i: 'fa-forward' },
+        NOTHING: { t: 'not needed', c: 'grey', i: 'fa-minus-circle' },
+        NOT_SENT: { t: 'not sent', c: 'grey', i: 'fa-ban' }
+    };
+    var PHASE = { reading: 'reading the order live', sending: 'sending to Fusion', checking: 'checking the lines in Fusion', done: 'done', error: 'error' };
+    var BAR = [['DONE', '#16a34a'], ['FAILED', '#dc2626'], ['ERROR', '#b91c1c'], ['SKIPPED', '#d97706'], ['NOTHING', '#94a3b8'], ['NOT_SENT', '#cbd5e1']];
+    function lkey(order, key) { return String(order) + '|' + String(key); }
+    /** The W2CR line key inside an alert item's key ('CANCEL|order|key'). */
+    function lineKeyOf(it) { var p = 'CANCEL|' + it.order_number + '|'; return String(it.key || '').indexOf(p) === 0 ? String(it.key).slice(p.length) : String(it.fid || ''); }
+    function cxOf(pod, date) { return st.cx[keyOf(pod || st.pod, date || st.view.date)] || null; }
+    /** The finished runs are kept on this PC (the latest 8 dates), so reopening the dialog still shows what the last run did. */
+    function cxSave() {
+        var keep = {};
+        Object.keys(st.cx).map(function (k) { return [k, st.cx[k]]; }).filter(function (e) { return e[1] && !e[1].running; })
+            .sort(function (a, b) { return String(b[1].ended || '').localeCompare(String(a[1].ended || '')); }).slice(0, 8).forEach(function (e) { keep[e[0]] = e[1]; });
+        ls(KEY + '.cx', keep);
+    }
+    function cxLine(cx, l, result, message, at) {
+        var k = lkey(l.order, l.key), rec = cx.lines[k];
+        if (!rec) {
+            rec = cx.lines[k] = { order: String(l.order), key: String(l.key), trip_id: String(l.trip_id || ''), line_number: String(l.line_number || ''), item: String(l.item || ''), status_before: String(l.status_before || ''), via: String(l.via || ''), child_of: String(l.child_of || ''), fid: String(l.fid || ''), result: 'WAIT', message: '', at: '' };
+            cx.keys.push(k);
+        }
+        if (result) { rec.result = result; rec.message = message || ''; rec.at = at || now(); }
+        return rec;
+    }
+    function cxCounts(cx) { var c = { total: 0 }; Object.keys(RES).forEach(function (r) { c[r] = 0; }); if (cx) cx.keys.forEach(function (k) { var r = cx.lines[k]; c[r.result] = (c[r.result] || 0) + 1; c.total++; }); return c; }
+    function ordersOf(cx, result) { var o = {}; cx.keys.forEach(function (k) { var r = cx.lines[k]; if (!result || r.result === result) o[r.order] = 1; }); return Object.keys(o).length; }
+    /** The pending items of the date as the run's lines, waiting, before the first event lands. */
+    function seed(cx) {
+        var r = st.last[keyOf(cx.pod, cx.date)]; if (!r) return;
+        r.items.forEach(function (it) { if (it.kind === 'CANCEL') cxLine(cx, { order: it.order_number, key: lineKeyOf(it), trip_id: it.trip_id, line_number: it.line_number, item: it.item, status_before: it.status, via: it.via, child_of: it.child_of, fid: it.fid }); });
+    }
+    var cxTimer = null, cxT = null;
+    function cxPaint(k) {
+        if (!st.open || keyOf(st.pod, st.view.date) !== k || cxT) return;
+        cxT = setTimeout(function () { cxT = null; if (st.view.tab === 'CANCEL') repaintBody(); }, 120);
+    }
+    function elapsed(a, b) { var s = Math.max(0, Math.round((new Date(String(b)).getTime() - new Date(String(a)).getTime()) / 1000)); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + pad2(s % 60) + ' s'; }
+    function tickElapsed() {
+        var el = document.getElementById('wa-run-el'), cx = cxOf();
+        if (el && cx && cx.running) el.textContent = elapsed(cx.started, now());
+        if (!Object.keys(st.cx).some(function (k) { return st.cx[k] && st.cx[k].running; }) && cxTimer) { clearInterval(cxTimer); cxTimer = null; }
+    }
+    document.addEventListener('wms-autopilot', function (e) {
+        var d = e && e.detail; if (!d || !d.runId) return;
+        if (d.type === 'start') {
+            (d.dates || []).forEach(function (date) {
+                var k = keyOf(d.pod, date);
+                var cx = st.cx[k] = { runId: d.runId, pod: d.pod, date: date, started: d.at, ended: '', running: true, stopping: false, stopped: false, err: '', msg: '', planned: false, trips: 0, n: 0, i: 0, cur: '', phase: '', phaseMsg: '', lines: {}, keys: [], sum: null, own: !!st.ownKeys[k], manual: !!d.manual };
+                seed(cx);
+                if (st.open && keyOf(st.pod, st.view.date) === k) { st.view.csub = 'pending'; render(); }
+            });
+            if (!cxTimer) cxTimer = setInterval(tickElapsed, 1000);
+            return;
+        }
+        if (d.type === 'end') {
+            Object.keys(st.cx).forEach(function (kk) {
+                var c = st.cx[kk]; if (!c || c.runId !== d.runId) return;
+                c.running = false; c.stopping = false; c.ended = d.at; c.err = d.err || ''; c.stopped = !!d.stopped; c.msg = d.msg || ''; c.sum = d.sum || null; c.cur = ''; c.phase = '';
+                var why = d.err ? 'not sent — ' + d.err : d.stopped ? 'not sent — the run stopped before this order' : 'not reached by the run';
+                c.keys.forEach(function (x) { var r = c.lines[x]; if (r.result === 'WAIT') { r.result = 'NOT_SENT'; r.message = why; r.at = d.at; } });
+                if (!c.own && st.open && kk === keyOf(st.pod, st.view.date)) loadLog(c.pod, c.date, true);    // a run started elsewhere (the timer, the autopilot page): its log
+            });
+            cxSave(); tickElapsed();
+            if (st.open) render();
+            return;
+        }
+        var k = keyOf(d.pod, d.date || ''), cx = st.cx[k];
+        if (!cx || cx.runId !== d.runId) return;
+        if (d.type === 'plan') {
+            cx.planned = true; cx.trips = d.trips || 0; cx.n = d.orders || 0;
+            var inPlan = {};
+            (d.lines || []).forEach(function (l) { inPlan[lkey(l.order, l.key)] = 1; cxLine(cx, l); });
+            cx.keys.forEach(function (x) { var r = cx.lines[x]; if (!inPlan[x] && r.result === 'WAIT') { r.result = 'NOTHING'; r.message = 'no longer pending when the run read the trips again'; r.at = d.at; r.planOnly = true; } });
+            if (d.failed && d.failed.length) cx.readErr = d.failed.slice();
+        } else if (d.type === 'order') {
+            cx.cur = String(d.order); cx.phase = d.phase; cx.phaseMsg = d.message || ''; if (d.i) cx.i = d.i; if (d.n) cx.n = d.n;
+            if (d.phase === 'done' || d.phase === 'error') cx.cur = '';
+            if (d.phase === 'error') cx.keys.forEach(function (x) { var r = cx.lines[x]; if (r.order === String(d.order) && r.result === 'WAIT') { r.result = 'ERROR'; r.message = d.message || 'the order could not be handled'; r.at = d.at; } });
+        } else if (d.type === 'line') {
+            if (d.result === 'NOTHING') {   // one row per order: the live re-check found nothing to cancel any more
+                var hit = false;
+                cx.keys.forEach(function (x) { var r = cx.lines[x]; if (r.order === String(d.order) && r.result === 'WAIT') { r.result = 'NOTHING'; r.message = d.message || 'nothing to cancel any more'; r.at = d.at; hit = true; } });
+                if (!hit && !cx.keys.some(function (x) { return cx.lines[x].order === String(d.order); })) cxLine(cx, { order: d.order, key: '', trip_id: d.trip_id }, 'NOTHING', d.message, d.at);
+            } else cxLine(cx, d, d.result, d.message, d.at);
+        }
+        cxPaint(k);
+    });
+
+    /** The run card on top of the Pending cancellations tab: what is happening now, the counts and a bar of the results. */
+    function runCard(cx) {
+        var c = cxCounts(cx), tot = c.total || 1, fail = c.FAILED + c.ERROR, going = cx.running;
+        var bar = BAR.map(function (b) { var n = c[b[0]]; return n ? '<span style="width:' + (n / tot * 100).toFixed(2) + '%;background:' + b[1] + '" title="' + n + ' ' + RES[b[0]].t + '"></span>' : ''; }).join('');
+        var head = going
+            ? '<i class="fas fa-circle-notch fa-spin" style="color:#1e3a8a"></i> <b>Cancelling in Fusion</b>' + (cx.stopping ? ' · stopping after this order' : '') +
+                (!cx.planned ? ' · reading the trips again' : cx.n ? ' · order ' + Math.max(cx.i, 1) + ' of ' + cx.n : ' · nothing left to send') +
+                (cx.cur ? ' · <b>' + esc(cx.cur) + '</b> — ' + esc(PHASE[cx.phase] || cx.phase) + (cx.phaseMsg ? ' (' + esc(cx.phaseMsg) + ')' : '') : '')
+            : cx.err ? '<i class="fas fa-exclamation-triangle" style="color:#b91c1c"></i> <b>Run stopped</b> — ' + esc(cx.err)
+            : (fail ? '<i class="fas fa-exclamation-circle" style="color:#d97706"></i>' : '<i class="fas fa-check-circle" style="color:#16a34a"></i>') + ' <b>Cancellation run finished</b> at ' + esc(hm(cx.ended)) + ' in ' + esc(elapsed(cx.started, cx.ended)) + (cx.stopped ? ' · stopped before the end' : '');
+        var chip = function (r, label, n) { n = n == null ? c[r] : n; return '<span class="wa-rc ' + RES[r].c + (n ? '' : ' zero') + '"><i class="fas ' + RES[r].i + '"></i> ' + n + ' ' + label + '</span>'; };
+        var chips = chip('DONE', 'cancelled') + chip('FAILED', 'failed', fail) + chip('SKIPPED', 'skipped') + chip('NOTHING', 'not needed') + (c.NOT_SENT ? chip('NOT_SENT', 'not sent') : '') + (going ? chip('WAIT', 'waiting') : '');
+        var say = '';
+        if (!going && !cx.err) {
+            var od = ordersOf(cx, 'DONE');
+            say = '<div class="wa-run-say">' + (c.DONE ? '<b>' + c.DONE + '</b> line' + (c.DONE === 1 ? '' : 's') + ' cancelled in Fusion on <b>' + od + '</b> order' + (od === 1 ? '' : 's') : 'No line was cancelled') +
+                (fail ? ' · <b style="color:#b91c1c">' + fail + '</b> failed — still pending, the reason is on each line' : '') + (c.SKIPPED ? ' · ' + c.SKIPPED + ' skipped' : '') + (c.NOTHING ? ' · ' + c.NOTHING + ' needed nothing (changed since the check)' : '') + '.</div>';
+        }
+        var who = cx.own ? '' : (cx.manual ? 'run from the autopilot page · ' : 'run by the autopilot timer · ');
+        var btns = going ? '<button class="wa-btn light sm" onclick="WmsAlerts.stopCancel()" ' + (cx.stopping ? 'disabled' : '') + '><i class="fas fa-stop"></i> ' + (cx.stopping ? 'Stopping…' : 'Stop after this order') + '</button>'
+            : (st.view.csub !== 'log' || st.view.lf !== 'run' ? '<button class="wa-btn light sm" onclick="WmsAlerts.csub(\'log\');WmsAlerts.lf(\'run\')"><i class="fas fa-list-check"></i> Each line of this run</button>' : '') +
+              '<button class="wa-btn light sm" onclick="WmsAlerts.runCsv()" title="Every line of this run with its result"><i class="fas fa-file-csv"></i> CSV</button><button class="wa-x2" onclick="WmsAlerts.dismissRun()" title="Hide this run (the cancellation log keeps it)">✕</button>';
+        return '<div class="wa-run ' + (going ? 'going' : cx.err ? 'bad' : fail ? 'warn' : 'ok') + '">' +
+            '<div class="wa-run-h"><span class="wa-run-t">' + head + '</span><span class="wa-sep"></span><span class="wa-run-meta">' + who + 'started ' + esc(hm(cx.started)) + (going ? ' · <span id="wa-run-el">' + esc(elapsed(cx.started, now())) + '</span>' : '') + ' · run ' + esc(cx.runId) + '</span>' + btns + '</div>' +
+            '<div class="wa-run-bar' + (going ? ' live' : '') + '">' + bar + '</div><div class="wa-run-chips">' + chips + '</div>' + say +
+            (cx.readErr && cx.readErr.length ? '<div class="wa-run-say" style="color:#b91c1c"><i class="fas fa-exclamation-triangle"></i> ' + cx.readErr.length + ' trip(s) could not be read: ' + esc(cx.readErr.join(' · ')) + '</div>' : '') + '</div>';
+    }
+    /** The Result cell of a pending line: live while its order is being handled, then what happened to it. */
+    function resultCell(cx, rec, order) {
+        if (!rec) return '<span class="wa-s grey" title="not part of this run">—</span>';
+        if (rec.result === 'WAIT' && cx.running && cx.cur === String(order)) return '<span class="wa-live"><i class="fas fa-spinner fa-spin"></i> ' + esc(PHASE[cx.phase] || 'working') + '…</span>';
+        var m = RES[rec.result] || RES.WAIT;
+        return '<span class="wa-s ' + m.c + '" title="' + esc(rec.message) + '"><i class="fas ' + m.i + '"></i> ' + esc(m.t) + (rec.result === 'DONE' && rec.at ? ' ' + esc(hm(rec.at)) : '') + '</span>' +
+            (rec.message && rec.result !== 'DONE' && rec.result !== 'WAIT' ? '<div class="wa-msg" title="' + esc(rec.message) + '">' + esc(rec.message) + '</div>' : '');
+    }
+    function subTabs(r) {
+        var L = st.log[keyOf(st.pod, st.view.date)], s = logStats(logLatest()), wait = L && L.loading && !(L.rows || []).length;
+        return '<div class="wa-seg"><button class="' + (st.view.csub !== 'log' ? 'on' : '') + '" onclick="WmsAlerts.csub(\'pending\')"><i class="fas fa-hourglass-half"></i> Still pending <span class="n">' + r.summary.CANCEL.n + '</span></button>' +
+            '<button class="' + (st.view.csub === 'log' ? 'on' : '') + '" onclick="WmsAlerts.csub(\'log\')" title="What was cancelled on this date — every PC, latest try per line"><i class="fas fa-clipboard-check"></i> Cancellation log <span class="n ok">' + (wait ? '…' : '✓ ' + s.DONE) + '</span>' + (s.FAILED ? '<span class="n bad">✗ ' + s.FAILED + '</span>' : '') + '</button></div>';
+    }
+
+    // ─── the cancellation log of a date: the shared APEX ledger WMS_W2_CANCEL_LOG (every PC), + this PC's run not written yet ───
+    function loadLog(pod, date, force) {
+        var AP = window.WmsAutopilot; if (!AP || typeof AP.ledger !== 'function' || !hosted()) return Promise.resolve();
+        var k = keyOf(pod, date), L = st.log[k];
+        if (L && L.loading) return L.p;
+        if (L && !force && Date.now() - L.t < 120000) return Promise.resolve();
+        var nl = st.log[k] = { rows: L ? L.rows : [], at: L ? L.at : '', err: '', loading: true, off: L ? L.off : 0, t: Date.now() };
+        nl.p = Promise.resolve(AP.ledger(pod, date)).then(function (rows) {
+            nl.rows = rows || []; nl.at = now();
+            // the ledger is stamped with the database clock: shift it to this PC's clock (rounded to 15 min)
+            var dbNow = nl.rows[0] && nl.rows[0].DB_NOW; if (dbNow) { var t = new Date(String(dbNow).replace(' ', 'T')).getTime(); if (!isNaN(t)) nl.off = Math.round((Date.now() - t) / 900000) * 900000; }
+        }, function (e) { nl.err = String(e && e.message || e); }).then(function () { nl.loading = false; nl.t = Date.now(); if (st.open && keyOf(st.pod, st.view.date) === k) render(); });
+        return nl.p;
+    }
+    function localIso(ms) { var d = new Date(ms); return iso(d) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+    function logTime(L, s) { var t = new Date(String(s || '').replace(' ', 'T')).getTime(); return isNaN(t) ? String(s || '') : localIso(t + (L.off || 0)); }
+    function logAll() {
+        var k = keyOf(st.pod, st.view.date), L = st.log[k], cx = st.cx[k], out = [], runs = {};
+        (L && L.rows || []).forEach(function (x) {
+            runs[x.RUN_ID] = 1;
+            out.push({ run_id: String(x.RUN_ID || ''), at: logTime(L, x.LOGGED), pc: String(x.PC_NAME || ''), by: String(x.APP_USER || ''), trip_id: String(x.TRIP_ID || ''), order_number: String(x.ORDER_NUMBER || ''), line_number: String(x.LINE_NUMBER || ''), item: String(x.ITEM || ''), status_before: String(x.STATUS_BEFORE || ''), fid: String(x.FULFILL_LINE_ID || ''), via: String(x.VIA || ''), result: String(x.RESULT || ''), message: String(x.MESSAGE || '') });
+        });
+        if (cx && !runs[cx.runId]) {   // the run on this PC before (or without) its rows in APEX
+            var mine = cx.keys.map(function (x) { return cx.lines[x]; }).filter(function (r) { return !r.planOnly && /^(DONE|FAILED|SKIPPED|NOTHING)$/.test(r.result); }).map(function (r) {
+                return { run_id: cx.runId, at: r.at, pc: pc(), by: user(), trip_id: r.trip_id, order_number: r.order, line_number: r.line_number, item: r.item, status_before: r.status_before, fid: r.fid, via: r.via, result: r.result, message: r.message, local: true };
+            });
+            out = mine.reverse().concat(out);
+        }
+        return out;
+    }
+    /** The latest try per line (newest first) with how many times it was sent. */
+    function logLatest() {
+        var seen = {}, tries = {}, out = [];
+        logAll().forEach(function (r) {
+            var k = r.order_number + '|' + (r.fid || ('LN:' + r.line_number + ':' + r.item));
+            if (r.result === 'DONE' || r.result === 'FAILED') tries[k] = (tries[k] || 0) + 1;
+            if (seen[k]) return; seen[k] = 1; r.lk = k; out.push(r);
+        });
+        out.forEach(function (r) { r.tries = tries[r.lk] || 0; });
+        return out;
+    }
+    function logStats(list) {
+        var s = { DONE: 0, FAILED: 0, SKIPPED: 0, NOTHING: 0, ordersDone: 0, runs: 0 }, o = {}, runs = {};
+        list.forEach(function (r) { s[r.result] = (s[r.result] || 0) + 1; if (r.result === 'DONE') o[r.order_number] = 1; runs[r.run_id] = 1; });
+        s.ordersDone = Object.keys(o).length; s.runs = Object.keys(runs).length;
+        return s;
+    }
+    function logShown(all) {
+        var cx = cxOf(), lf = st.view.lf, tok = tokens();
+        var list = (all || logLatest()).filter(function (r) { return lf === 'all' || (lf === 'run' ? !!cx && r.run_id === cx.runId : r.result === lf); });
+        if (!tok.length) return list;
+        return list.filter(function (r) { var h = [r.trip_id, r.order_number, r.line_number, r.item, r.status_before, r.via, r.result, (RES[r.result] || {}).t, r.message, r.by, r.pc, r.run_id].join(' \u0001 ').toLowerCase(); return tok.every(function (t) { return h.indexOf(t) >= 0; }); });
+    }
+    function logHtml() {
+        var k = keyOf(st.pod, st.view.date), L = st.log[k], cx = st.cx[k], all = logLatest(), s = logStats(all), list = logShown(all), lf = st.view.lf;
+        var chip = function (v, label, n) { return '<button class="wa-chip' + (lf === v ? ' on' : '') + '" onclick="WmsAlerts.lf(\'' + v + '\')">' + label + ' <b>' + n + '</b></button>'; };
+        var h = '<div class="wa-logsum">' + (L && L.loading ? '<i class="fas fa-spinner fa-spin" style="color:#1e3a8a"></i> ' : '') +
+            '<b>' + s.DONE + '</b> line' + (s.DONE === 1 ? '' : 's') + ' cancelled on <b>' + s.ordersDone + '</b> order' + (s.ordersDone === 1 ? '' : 's') + ' for ' + esc(dayWord(st.view.date)) + ' on ' + esc(st.pod) +
+            (s.FAILED ? ' · <b style="color:#b91c1c">' + s.FAILED + '</b> failed' : '') + (s.SKIPPED ? ' · ' + s.SKIPPED + ' skipped' : '') + (s.runs ? ' · ' + s.runs + ' run' + (s.runs === 1 ? '' : 's') : '') +
+            ' <span class="wa-cnt">— the shared log of every PC, latest try per line' + (L && L.at ? ', read ' + esc(ago(L.at)) : '') + '</span>' +
+            (L && L.err ? ' · <span style="color:#b91c1c" title="' + esc(L.err) + '"><i class="fas fa-exclamation-triangle"></i> the log could not be read</span>' : '') + '</div>';
+        h += '<div class="wa-tools"><input type="text" id="wa-grep" placeholder="Filter the log…" value="' + esc(st.view.grep) + '"><span class="wa-cnt">' + list.length + ' of ' + all.length + '</span>' +
+            chip('all', 'All', all.length) + (cx ? chip('run', 'This run', all.filter(function (r) { return r.run_id === cx.runId; }).length) : '') + chip('DONE', '✓ Cancelled', s.DONE) + chip('FAILED', '✗ Failed', s.FAILED) + chip('SKIPPED', 'Skipped', s.SKIPPED) + chip('NOTHING', 'Not needed', s.NOTHING) +
+            '<span class="wa-sep" style="flex:1"></span><button class="wa-btn light sm" onclick="WmsAlerts.reloadLog()" title="Read the log again"><i class="fas fa-sync-alt"></i></button><button class="wa-btn light sm" onclick="WmsAlerts.csv()"><i class="fas fa-file-csv"></i> CSV</button></div>';
+        if (!list.length) return h + '<div class="wa-empty"><i class="fas ' + (L && L.loading ? 'fa-spinner fa-spin" style="color:#1e3a8a' : 'fa-clipboard-check" style="color:#94a3b8') + '"></i> ' + (L && L.loading ? 'reading the cancellation log…' : tokens().length || lf !== 'all' ? 'nothing matches' : 'nothing was cancelled for ' + esc(dayWord(st.view.date)) + ' yet') + '</div>';
+        return h + '<div class="wa-scroll"><table class="wa-grid"><thead><tr>' + ['When', 'Result', 'Trip', 'Order', 'Line', 'Item', 'Was', 'Why', 'Message', 'Tries', 'By'].map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr></thead><tbody>' +
+            list.slice(0, 1500).map(function (r) {
+                var m = RES[r.result] || { t: r.result.toLowerCase(), c: 'grey', i: 'fa-circle' };
+                return '<tr' + (cx && r.run_id === cx.runId ? ' class="wa-thisrun"' : '') + '><td title="' + esc(r.at.replace('T', ' ') + ' · run ' + r.run_id + (r.local ? ' · on this PC, not in APEX yet' : '')) + '">' + esc(hm(r.at) || r.at) + '</td>' +
+                    '<td><span class="wa-s ' + m.c + '"><i class="fas ' + m.i + '"></i> ' + esc(m.t) + '</span></td><td>' + (r.trip_id ? '<a class="lnk" onclick="WmsAlerts.trip(' + jsArg(r.trip_id) + ')">' + esc(r.trip_id) + '</a>' : '') + '</td>' +
+                    '<td><a class="lnk" title="Open the order" onclick="WmsAlerts.orderNo(' + jsArg(r.order_number) + ',' + jsArg(r.trip_id) + ')">' + esc(r.order_number) + '</a></td><td>' + esc(r.line_number || '—') + '</td><td>' + esc(r.item) + '</td><td>' + (r.status_before ? statusPill(r.status_before) : '') + '</td>' +
+                    '<td>' + esc(!r.via ? '' : r.via === 'MAIN' ? 'main line' : r.via.toLowerCase()) + '</td><td class="wrap" title="' + esc(r.message) + '">' + esc(r.message) + '</td><td>' + (r.tries > 1 ? r.tries : '') + '</td><td title="' + esc(r.pc) + '">' + esc(r.by) + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+    }
+    function csvFile(name, cols, rows) {
+        var q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+        var text = cols.join(',') + '\n' + rows.map(function (r) { return cols.map(function (c) { return q(r[c]); }).join(','); }).join('\n');
+        var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }
+    function logCsv() {
+        var list = logShown(); if (!list.length) return;
+        csvFile('cancellation-log-' + st.pod + '-' + st.view.date + '.csv', ['at', 'result', 'trip_id', 'order_number', 'line_number', 'item', 'status_before', 'via', 'message', 'tries', 'by', 'pc', 'run_id'], list);
+    }
+    function runCsv(cx) {
+        var rows = cx.keys.map(function (k) { var r = cx.lines[k]; return Object.assign({}, r, { result: (RES[r.result] || {}).t || r.result }); });
+        csvFile('cancellation-run-' + cx.pod + '-' + cx.date + '-' + cx.runId + '.csv', ['order', 'trip_id', 'line_number', 'item', 'status_before', 'via', 'child_of', 'fid', 'result', 'message', 'at'], rows);
+    }
+    /** An order number of the log: the order dialog when the date's rows hold it, else its trip. */
+    function openOrderNo(order, trip) {
+        var r = current(), it = null; if (r) for (var i = 0; i < r.items.length; i++) if (r.items[i].order_number === String(order) && r.items[i].raw) { it = r.items[i]; break; }
+        if (it) { openOrder(it.key); return; }
+        if (trip) openTrip(trip); else note('Order ' + order + ' is not on the trips read for this date.', 'info');
+    }
+
+    /** "Cancel these n lines now": the autopilot run for the date on screen (kill switch, lease, live re-check, PATCH, ledger, audit — all the
+     *  autopilot's). Every line shows its status live from the run's events; afterwards the date is checked again and the log opens on this run. */
     function cancelNow() {
-        var r = current(); if (!r || !window.WmsAutopilot || st.busy.cancel) return Promise.resolve();
+        var r = current(), AP = window.WmsAutopilot; if (!r || !AP || st.busy.cancel) return Promise.resolve();
         var n = r.summary.CANCEL.n; if (!n) return Promise.resolve();
-        if (!window.confirm('Cancel the ' + n + ' pending line' + (n === 1 ? '' : 's') + ' of ' + dayWord(r.date) + ' on ' + st.pod + ' in Fusion now?\n\nEvery order is read live first; only lines still Scheduled / Manual Reservation are sent (OUT OF STOCK).')) return Promise.resolve();
-        st.busy.cancel = true; render();
-        try { window.WmsAutopilot.state.pod = st.pod; } catch (e) {}
-        return Promise.resolve(window.WmsAutopilot.run({ dates: [r.date] })).then(function (sum) {
-            if (sum && typeof sum === 'object' && 'done' in sum) note('Autopilot: ' + sum.done + ' line(s) cancelled, ' + sum.failed + ' failed.', sum.failed ? 'warning' : 'success');
-        }, function (e) { note('Autopilot: ' + (e && e.message || e), 'error'); }).then(function () { st.busy.cancel = false; return search(r.date); });
+        var pod = st.pod, date = r.date, k = keyOf(pod, date), cx0 = st.cx[k], busy = !!(AP.live && AP.live.running);
+        if (busy && !(cx0 && cx0.running)) { note('The cancellation autopilot is busy with another run on this PC — try again when it ends.', 'warning'); return Promise.resolve(); }
+        if (!busy && !window.confirm('Cancel the ' + n + ' pending line' + (n === 1 ? '' : 's') + ' of ' + dayWord(date) + ' on ' + pod + ' in Fusion now?\n\nEvery order is read live first; only lines still Scheduled / Manual Reservation are sent (OUT OF STOCK). Each line shows its result here.')) return Promise.resolve();
+        if (busy) note('The autopilot is already cancelling ' + dayWord(date) + ' on this PC — following that run.', 'info');
+        st.busy.cancel = true; st.ownKeys[k] = true; st.view.csub = 'pending'; st.view.grep = '';
+        if (cx0 && cx0.running) cx0.own = true;
+        if (!busy) { try { AP.state.pod = pod; } catch (e) { /* the page keeps its own */ } }
+        render();
+        return Promise.resolve(busy ? AP.live.running : AP.run({ dates: [date] })).then(function () {
+            var cx = st.cx[k], c = cxCounts(cx), fail = c.FAILED + c.ERROR;
+            if (!cx) return;
+            if (cx.err) note('Cancellation stopped: ' + cx.err, 'error');
+            else note(dayWord(date) + ' (' + pod + '): ' + c.DONE + ' line' + (c.DONE === 1 ? '' : 's') + ' cancelled' + (fail ? ', ' + fail + ' failed' : '') + (c.SKIPPED ? ', ' + c.SKIPPED + ' skipped' : '') + (c.NOTHING ? ', ' + c.NOTHING + ' not needed' : '') + '.', fail ? 'warning' : 'success');
+        }, function (e) { note('Autopilot: ' + (e && e.message || e), 'error'); }).then(function () {
+            st.busy.cancel = false; delete st.ownKeys[k];
+            var cx = st.cx[k], c = cxCounts(cx), onIt = keyOf(st.pod, st.view.date) === k;
+            if (onIt && cx && !cx.err && c.DONE + c.FAILED + c.SKIPPED + c.NOTHING) { st.view.csub = 'log'; st.view.lf = 'run'; }
+            render();
+            // the date checked again (cancelled lines leave the pending list; failed ones stay, with their result)
+            return Promise.all([loadLog(pod, date, true), onIt ? search(date) : check(pod, date, 'SEARCH').catch(function () {})]);
+        });
+    }
+    function stopCancel() {
+        var AP = window.WmsAutopilot, cx = cxOf(); if (!AP || !cx || !cx.running) return;
+        if (typeof AP.stop === 'function' ? AP.stop() : (AP.live.stopping = true)) { cx.stopping = true; repaintBody(); }
     }
     window.WmsAlerts = {
-        open: open, close: close, check: function () { return runAuto(true); }, search: search, show: showDate, cancelNow: cancelNow,
+        open: open, close: close, check: function () { return runAuto(true); }, search: search, show: showDate, cancelNow: cancelNow, stopCancel: stopCancel,
+        csub: function (v) { st.view.csub = v === 'log' ? 'log' : 'pending'; st.view.grep = ''; if (v === 'log') loadLog(st.pod, st.view.date); render(); },
+        lf: function (v) { st.view.lf = v || 'all'; render(); },
+        dismissRun: function () { delete st.cx[keyOf(st.pod, st.view.date)]; cxSave(); if (st.view.lf === 'run') st.view.lf = 'all'; render(); },
+        runCsv: function () { var cx = cxOf(); if (cx) runCsv(cx); },
+        reloadLog: function () { loadLog(st.pod, st.view.date, true); render(); },
+        orderNo: openOrderNo,
         /** The findings of a date for another script (the toolbar's pending-cancellations icon): memory, else this PC's DuckDB → {summary, at, src} | null. */
         counts: function (date) {
             var pod = curInstance(), k = keyOf(pod, date || today());
@@ -472,7 +777,7 @@
         history: function (order) { close(); if (window.MraInterface && typeof window.MraInterface.history === 'function') window.MraInterface.history(order, st.pod); },
         page: function (id) { close(); if (typeof window.navigateToPage === 'function') window.navigateToPage(id); },
         settings: function (s) { if (s) { Object.assign(st.settings, s); save(); paintBtn(); } return Object.assign({}, st.settings); },
-        state: function () { return { pod: st.pod, running: st.running, step: st.step, view: st.view, last: st.last, lastRun: st.lastRun, open: st.open, db: DB.host, due: due(), nextIn: nextIn() }; },
+        state: function () { return { pod: st.pod, running: st.running, step: st.step, view: st.view, last: st.last, lastRun: st.lastRun, open: st.open, db: DB.host, due: due(), nextIn: nextIn(), cx: st.cx, log: st.log }; },
         tick: tick
     };
     function init() { ensureBtn(); start(); }
