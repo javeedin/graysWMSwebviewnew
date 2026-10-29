@@ -144,7 +144,9 @@ def serve(cfg: ServerConfig):
         stop_file().unlink()                                   # an old request must not stop this start
     except OSError:
         pass
-    pid_file().write_text(f"{os.getpid()} {cfg.port}", encoding="ascii")
+    tmp = pid_file().with_suffix(".pid.tmp")                   # whole "pid port" or nothing: readers (the app, tests) never see it half written
+    tmp.write_text(f"{os.getpid()} {cfg.port}", encoding="ascii")
+    os.replace(tmp, pid_file())
     threading.Thread(target=_watch_stop, args=(server, sup), name="stop-watch", daemon=True).start()
     try:
         server.run()
