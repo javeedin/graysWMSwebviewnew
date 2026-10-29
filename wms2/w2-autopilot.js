@@ -247,14 +247,14 @@
         return AP.running;
     };
 
-    /** Writes ledger rows to APEX (INSERT … SELECT … FROM dual UNION ALL, 20 rows per statement). */
+    /** Writes ledger rows to APEX (INSERT … SELECT … FROM dual UNION ALL, 20 rows per statement; every value named after its column — unnamed equal values ('' …) fail with ORA-00918 on this identity table). */
     AP.pushLog = function (rows) {
         var cols = ['run_id', 'pod', 'pc_name', 'app_user', 'trip_date', 'trip_id', 'order_number', 'line_number', 'item', 'status_before', 'fulfill_line_id', 'via', 'result', 'message', 'response'];
         var val = function (r, c) { var v = c === 'pc_name' ? r.pc : c === 'app_user' ? r.by_user : r[c]; return W2.lit(String(v == null ? '' : v).slice(0, c === 'response' ? 1900 : c === 'message' ? 990 : 190)); };
         return AP.ensure().then(function () {
             return W2.chunks(rows, 20).reduce(function (p, ch) {
                 return p.then(function () {
-                    return W2.apexWrite("INSERT INTO wms_w2_cancel_log (" + cols.join(', ') + ") " + ch.map(function (r) { return "SELECT " + cols.map(function (c) { return val(r, c); }).join(', ') + " FROM dual"; }).join(' UNION ALL '));
+                    return W2.apexWrite("INSERT INTO wms_w2_cancel_log (" + cols.join(', ') + ") " + ch.map(function (r) { return "SELECT " + cols.map(function (c) { return val(r, c) + ' AS ' + c; }).join(', ') + " FROM dual"; }).join(' UNION ALL '));
                 });
             }, Promise.resolve());
         });

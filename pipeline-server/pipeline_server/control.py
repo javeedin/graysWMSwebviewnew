@@ -335,12 +335,13 @@ class OracleControlStore(ControlStore):
             self.x(f"UPDATE wms_pipelines SET {', '.join(sets)} WHERE pipeline_id = {int(pid)}")
 
     def add_logs(self, entries: list[tuple]):
-        """entries: (run_id, task_run_id, level, message, age_seconds). One INSERT … SELECT … UNION ALL (identity-safe)."""
+        """entries: (run_id, task_run_id, level, message, age_seconds). One INSERT … SELECT … UNION ALL (identity-safe).
+        Every value is named (c1 …): equal unnamed values (two NULLs, run id = task run id) fail with ORA-00918 on this identity table."""
         for i in range(0, len(entries), 40):
             part = entries[i:i + 40]
             sel = " UNION ALL ".join(
-                f"SELECT {int(e[0]) if e[0] else 'NULL'}, {int(e[1]) if e[1] else 'NULL'}, SYSTIMESTAMP - NUMTODSINTERVAL({max(0.0, float(e[4])):.3f}, 'SECOND'), "
-                f"{lit(e[2])}, {vlit(e[3], 3900)} FROM dual" for e in part)
+                f"SELECT {int(e[0]) if e[0] else 'NULL'} c1, {int(e[1]) if e[1] else 'NULL'} c2, SYSTIMESTAMP - NUMTODSINTERVAL({max(0.0, float(e[4])):.3f}, 'SECOND') c3, "
+                f"{lit(e[2])} c4, {vlit(e[3], 3900)} c5 FROM dual" for e in part)
             self.x(f"INSERT INTO wms_pipe_log (run_id, task_run_id, log_time, log_level, message) {sel}")
 
     def logs(self, run_id: int, after_id: int = 0, limit: int = 500) -> list[dict]:

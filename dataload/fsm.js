@@ -38,6 +38,9 @@ var FM_GUESS = {
 // ── helpers ────────────────────────────────────────────────────
 function fmInst() { return currentInstance(); }
 function fmV(s, max) { s = String(s == null ? '' : s).slice(0, max || 4000); return s ? prLit(s) : 'TO_CHAR(NULL)'; }
+/** One row of an INSERT … SELECT … FROM dual UNION ALL with every value named (c1 …): equal unnamed values ('0', NULL …)
+    make the insert into a table with an identity column fail with ORA-00918 (column ambiguously defined). */
+function fmSel(vals) { return 'SELECT ' + vals.map(function (v, i) { return v + ' c' + (i + 1); }).join(', ') + ' FROM dual'; }
 function fmToday() { var d = new Date(); return d.getFullYear() + '-' + FE.pad2(d.getMonth() + 1) + '-' + FE.pad2(d.getDate()); }
 function fmNormStatus(raw) {
     var s = String(raw == null ? '' : raw).toUpperCase().replace(/[^A-Z]/g, '');
@@ -184,7 +187,7 @@ function fmRefresh() {
             }).then(function () {
                 if (!events.length) return;
                 return prSeq(prBatches(events.map(function (e) {
-                    return 'SELECT ' + I + ', ' + fmV(e.t.proj, 100) + ', ' + fmV(e.t.key, 200) + ', ' + fmV(e.t.name, 1000) + ', ' + fmV(e.from, 60) + ', ' + fmV(e.t.status, 60) + ', ' + fmV(user, 120) + ' FROM dual';
+                    return fmSel([I, fmV(e.t.proj, 100), fmV(e.t.key, 200), fmV(e.t.name, 1000), fmV(e.from, 60), fmV(e.t.status, 60), fmV(user, 120)]);
                 })), function (b) { return prWrite('INSERT INTO wms_fsm_task_events (instance, project_key, task_key, task_name, old_status, new_status, detected_by) ' + b.join(' UNION ALL ')); });
             }).then(function () {
                 // one snapshot per project for the burn-down
@@ -195,7 +198,7 @@ function fmRefresh() {
                 FM.cfg.lastRefresh = stamp;
                 fmBuildProjects();
                 var snaps = FM.projects.filter(function (p) { return p.c.total; }).map(function (p) {
-                    return 'SELECT ' + I + ', ' + fmV(p.key, 100) + ', ' + fmV(p.name, 400) + ', ' + p.c.total + ', ' + p.c.done + ', ' + p.c.ip + ', ' + p.c.ns + ', ' + p.c.er + ', ' + p.c.od + ', ' + fmV(user, 120) + ' FROM dual';
+                    return fmSel([I, fmV(p.key, 100), fmV(p.name, 400), p.c.total, p.c.done, p.c.ip, p.c.ns, p.c.er, p.c.od, fmV(user, 120)]);
                 });
                 return prSeq(prBatches(snaps), function (b) {
                     return prWrite('INSERT INTO wms_fsm_snapshots (instance, project_key, project_name, total, completed, in_progress, not_started, with_errors, overdue, taken_by) ' + b.join(' UNION ALL '));

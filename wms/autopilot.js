@@ -398,14 +398,14 @@
         }
         return A.running;
     }
-    /** Ledger rows to APEX (INSERT … SELECT … FROM dual UNION ALL, 20 per statement). */
+    /** Ledger rows to APEX (INSERT … SELECT … FROM dual UNION ALL, 20 per statement; every value named after its column — unnamed equal values ('' …) fail with ORA-00918 on this identity table). */
     function pushLog(rows) {
         var cols = ['run_id', 'pod', 'pc_name', 'app_user', 'trip_date', 'trip_id', 'order_number', 'line_number', 'item', 'status_before', 'fulfill_line_id', 'via', 'result', 'message', 'response'];
         var val = function (r, c) { var v = c === 'pc_name' ? r.pc : c === 'app_user' ? r.by_user : r[c]; return lit(String(v == null ? '' : v).slice(0, c === 'response' ? 1900 : c === 'message' ? 990 : 190)); };
         var chunks = []; for (var i = 0; i < rows.length; i += 20) chunks.push(rows.slice(i, i + 20));
         return ensure().then(function () {
             return chunks.reduce(function (p, ch) {
-                return p.then(function () { return gwWrite("INSERT INTO wms_w2_cancel_log (" + cols.join(', ') + ") " + ch.map(function (r) { return "SELECT " + cols.map(function (c) { return val(r, c); }).join(', ') + " FROM dual"; }).join(' UNION ALL ')); });
+                return p.then(function () { return gwWrite("INSERT INTO wms_w2_cancel_log (" + cols.join(', ') + ") " + ch.map(function (r) { return "SELECT " + cols.map(function (c) { return val(r, c) + ' AS ' + c; }).join(', ') + " FROM dual"; }).join(' UNION ALL ')); });
             }, Promise.resolve());
         });
     }

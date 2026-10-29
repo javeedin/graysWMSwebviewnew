@@ -421,7 +421,8 @@ function prSave(quiet) {
 }
 function prSaveRows(L, src) {
     var sels = src.rows.map(function (r, i) {
-        return 'SELECT ' + prN(L.id) + ', ' + (i + 1) + ', ' + prClob(JSON.stringify(r.map(function (v) { return v == null ? '' : v instanceof Date ? FE.fmtDate(v, true) : v; }))) + ' FROM dual';
+        // named values: a load id equal to the row number made the insert into this identity table fail with ORA-00918
+        return 'SELECT ' + prN(L.id) + ' c1, ' + (i + 1) + ' c2, ' + prClob(JSON.stringify(r.map(function (v) { return v == null ? '' : v instanceof Date ? FE.fmtDate(v, true) : v; }))) + ' c3 FROM dual';
     });
     var batches = prBatches(sels), done = 0;
     return prWrite('DELETE FROM wms_fbdi_load_rows WHERE load_id = ' + prN(L.id)).then(function () {

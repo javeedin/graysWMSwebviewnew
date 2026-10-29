@@ -84,7 +84,8 @@ function discWriteRules(rules, source, replaceSource) {
     var sels = rules.map(function (r) {
         var v = discVals({ ctx: r.ctx, disc_level: r.level, target: r.target, pct: r.pct, valid_from: discIso(r.from), valid_to: discIso(r.to), min_qty: r.minQty || '', max_qty: r.maxQty || '',
             disc_ref: r.ref, cust_no: r.custNo, cust_cat: r.custCat, excl: r.excl ? 'Y' : 'N', active: r.active ? 'Y' : 'N' });
-        return 'SELECT ' + Object.keys(v).map(function (k) { return v[k]; }).join(', ') + ', ' + omLit(source) + ', ' + omLit(OM.user) + ' FROM dual';
+        // every value named (c1 …): equal unnamed values ('' …) make the insert into this identity table fail with ORA-00918
+        return 'SELECT ' + Object.keys(v).map(function (k) { return v[k]; }).concat([omLit(source), omLit(OM.user)]).map(function (x, i) { return x + ' c' + (i + 1); }).join(', ') + ' FROM dual';
     });
     var batches = [], cur = [], size = 0;
     sels.forEach(function (s) { if (cur.length && (cur.length >= 200 || size + s.length > 120000)) { batches.push(cur); cur = []; size = 0; } cur.push(s); size += s.length; });

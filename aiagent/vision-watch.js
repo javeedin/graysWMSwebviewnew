@@ -216,8 +216,9 @@
         VISION.watchEnsureTable().then(function () {
             var sel = evs.slice(0, 200).map(function (e) {
                 var det = {}; Object.keys(e).forEach(function (k) { if (['n', 'type', 'at', 'video_s', 'zone', 'direction', 'label', 'data', 'alert', 'snap', '_run'].indexOf(k) < 0) det[k] = e[k]; });
+                // every value named (c1 …): equal unnamed values make the insert into this identity table fail with ORA-00918
                 return 'SELECT ' + [q(w.id), q(w.name), q(e._run), num(e.n), q(e.type), e.at ? "TO_DATE(" + q(String(e.at).slice(0, 19).replace('T', ' ')) + ", 'YYYY-MM-DD HH24:MI:SS')" : 'NULL',
-                    num(e.video_s), q(e.zone), q(e.direction), q(e.label), q(e.data), q(e.alert ? 'Y' : 'N'), q(JSON.stringify(det)), q(appUser())].join(', ') + ' FROM dual';
+                    num(e.video_s), q(e.zone), q(e.direction), q(e.label), q(e.data), q(e.alert ? 'Y' : 'N'), q(JSON.stringify(det)), q(appUser())].map(function (v, i) { return v + ' c' + (i + 1); }).join(', ') + ' FROM dual';
             });
             if (!sel.length) return;
             return dbWrite('INSERT INTO wms_vision_events (watch_id, watch_name, run_id, event_no, event_type, event_at, video_s, zone, direction, label, code_data, alert_flag, details, app_user) ' + sel.join(' UNION ALL '));

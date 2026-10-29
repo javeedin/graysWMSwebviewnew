@@ -200,6 +200,12 @@
         }).catch(function (e) { shipReady = null; throw e; });
         return shipReady;
     }
+    /** One row of an INSERT … SELECT … FROM dual UNION ALL, every value named after its column. Unnamed values take
+        their own text as the name ('' , NULL …), and two equal ones in a row made the insert into a table with an
+        identity column fail with ORA-00918 (column ambiguously defined). */
+    function selAs(vals, cols) {
+        return 'SELECT ' + vals.map(function (v, i) { return v + ' AS ' + cols[i]; }).join(', ') + ' FROM dual';
+    }
     /** "2026-10-06T00:00:00Z" / "06-10-2026" / "2026-10-06" → TO_DATE(...) or NULL. */
     function dateSql(v) {
         var s = String(v == null ? '' : v).trim(), m;
@@ -235,19 +241,20 @@
         recs: [{instance, trip_id, trip_date, order_number, header_id, order_date, order_type, customer_number, customer_name,
                 shipment, line_count, date 'YYYY-MM-DD', time 'HH:MM', sent (text sent to Fusion), ok, error, source}] */
     window.wmsRecordShipDates = function (recs) {
+        var cols = ['instance_name', 'trip_id', 'trip_date', 'order_number', 'header_id', 'order_date', 'order_type', 'customer_number', 'customer_name',
+            'shipment', 'line_count', 'actual_ship_date', 'actual_ship_date_tz', 'status', 'error_message', 'app_user', 'source'];
         var sel = (recs || []).map(function (x) {
-            return 'SELECT ' + [lit(String(x.instance || 'PROD').toUpperCase()), lit(x.trip_id || ''), dateSql(x.trip_date), lit(x.order_number || ''), lit(x.header_id || ''), dateSql(x.order_date),
+            return selAs([lit(String(x.instance || 'PROD').toUpperCase()), lit(x.trip_id || ''), dateSql(x.trip_date), lit(x.order_number || ''), lit(x.header_id || ''), dateSql(x.order_date),
                 lit(x.order_type || ''), lit(x.customer_number || ''), lit(String(x.customer_name || '').slice(0, 400)), lit(x.shipment || ''), Number(x.line_count) || 0,
                 "TO_DATE(" + lit(x.date + ' ' + (x.time || '00:00')) + ", 'YYYY-MM-DD HH24:MI')", lit(x.sent || ''),
-                lit(x.ok ? 'SUCCESS' : 'FAILED'), lit(String(x.error || '').slice(0, 3900)), lit(user()), lit(x.source || 'WMS')].join(', ') + ' FROM dual';
+                lit(x.ok ? 'SUCCESS' : 'FAILED'), lit(String(x.error || '').slice(0, 3900)), lit(user()), lit(x.source || 'WMS')], cols);
         });
         if (!sel.length) return Promise.resolve(0);
         var chunks = []; for (var i = 0; i < sel.length; i += 40) chunks.push(sel.slice(i, i + 40));
         return shipEnsure().then(function () {
             return chunks.reduce(function (p, c) {
                 return p.then(function () {
-                    return apexWrite('INSERT INTO wms_actual_shipdate (instance_name, trip_id, trip_date, order_number, header_id, order_date, order_type, ' +
-                        'customer_number, customer_name, shipment, line_count, actual_ship_date, actual_ship_date_tz, status, error_message, app_user, source) ' + c.join(' UNION ALL '));
+                    return apexWrite('INSERT INTO wms_actual_shipdate (' + cols.join(', ') + ') ' + c.join(' UNION ALL '));
                 });
             }, Promise.resolve());
         }).then(function () { return sel.length; });
