@@ -14,9 +14,9 @@
 //     an agent of that name that is still active is offered first, so pressing the button again later only adds the
 //     trips that are new since;
 //   • Create & assign runs POST agents/{id}/trips per trip (3 at a time), each row shows its result live (the handlers
-//     answer HTTP 200 with status 'ERROR: …', so the status is checked); Retry the failed ones; Open the agent / Open &
-//     start = the Shipping Agents page with that agent selected (its own Start dialog asks before anything runs).
-// Nothing starts by itself: the agent is created IDLE, exactly like Create Agent + Assign Agent by hand.
+//     answer HTTP 200 with status 'ERROR: …', so the status is checked); Retry the failed ones; Open the agent = the
+//     Shipping Agents page with that agent selected.
+// Nothing starts by itself: the agent is created IDLE, exactly like Create Agent + Assign Agent by hand (agents are no longer started).
 // window.wmsAutoAgent = {open, close, state, refresh}
 // ============================================================================
 (function () {
@@ -364,8 +364,7 @@
                 '<b>' + (sum.ok || 0) + '</b> trip' + (sum.ok === 1 ? '' : 's') + ' assigned' + (sum.already ? ' · ' + sum.already + ' already on it' : '') + (fails ? ' · <b>' + fails + '</b> failed' : '') + '</div>' +
                 '<span class="ta-grow"></span>' +
                 (fails ? '<button class="ta-b light" data-act="retry"><i class="fas fa-redo"></i> Retry the ' + fails + ' failed</button>' : '') +
-                (tgt.length === 1 ? '<button class="ta-b light" data-act="openAgent"><i class="fas fa-external-link-alt"></i> Open the agent</button>' +
-                    '<button class="ta-b" data-act="openStart"><i class="fas fa-play"></i> Open &amp; start…</button>' : '<button class="ta-b light" data-act="openAgent"><i class="fas fa-external-link-alt"></i> Shipping Agents</button>') +
+                (tgt.length === 1 ? '<button class="ta-b" data-act="openAgent"><i class="fas fa-external-link-alt"></i> Open the agent</button>' : '<button class="ta-b light" data-act="openAgent"><i class="fas fa-external-link-alt"></i> Shipping Agents</button>') +
                 '<button class="ta-b light" data-act="close">Close</button>';
         }
         var words = pl.filter(function (p) { return p.send.length; }).map(function (p) {
@@ -388,7 +387,7 @@
             }).join('') + '</div>' +
             '<div class="ta-nums"><label>Check every <input type="number" class="ta-int" min="10" max="3600" value="' + s.interval + '"' + (lock ? ' disabled' : '') + '> s</label>' +
             '<label>Max retries <input type="number" class="ta-ret" min="1" max="10" value="' + s.retries + '"' + (lock ? ' disabled' : '') + '></label>' +
-            '<span class="ta-dim">Kept on this PC. The agent is created idle — start it on the Shipping Agents page.</span></div></details>';
+            '<span class="ta-dim">Kept on this PC. The agent is created idle.</span></div></details>';
     }
     var drawing = false;
     function render() {
@@ -444,8 +443,7 @@
         if (act === 'close') close();
         else if (act === 'run') run();
         else if (act === 'retry') retry();
-        else if (act === 'openAgent') openAgent(false);
-        else if (act === 'openStart') openAgent(true);
+        else if (act === 'openAgent') openAgent();
     }
     function onChange(e) {
         var el = e.target;
@@ -562,7 +560,7 @@
     }
 
     // ─── open the agent on the Shipping Agents page ────────────────────────────
-    function openAgent(start) {
+    function openAgent() {
         var ids = st.groups.map(targetOf).filter(Boolean), id = ids.length === 1 ? String(ids[0]) : '';
         var g = st.groups.find(function (x) { return String(targetOf(x)) === id; });
         st.ran = false; var dlg = document.getElementById('ta-dlg'); if (dlg) dlg.remove();
@@ -580,8 +578,6 @@
                     INSTANCE_NAME: g ? g.inst : '', STATUS: 'IDLE', AGENT_STATUS: 'ACTIVE', CHECK_INTERVAL_SECONDS: settings().interval, MAX_RETRIES: settings().retries, CREATED_DATE: new Date().toISOString()
                 };
                 return window.saSelectAgent(a);
-            }).then(function () {
-                if (start && typeof window.saStartAgent === 'function') window.saStartAgent();
             }).catch(function (e) { note('Could not open the agent: ' + (e.message || e), 'error'); });
         })();
     }
