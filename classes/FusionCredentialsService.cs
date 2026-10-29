@@ -20,6 +20,7 @@ namespace WMSApp
         private static readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);
         private static string _username;
         private static string _password;
+        private static DateTime _lastRefresh = DateTime.MinValue;
 
         public static bool IsLoaded =>
             !string.IsNullOrEmpty(_username) && !string.IsNullOrEmpty(_password);
@@ -46,6 +47,27 @@ namespace WMSApp
                     return (_username, _password);
                 }
 
+                var (user, pass) = await FetchAsync().ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(user) && !string.IsNullOrEmpty(pass))
+                {
+                    _username = user;
+                    _password = pass;
+                    _lastRefresh = DateTime.UtcNow;
+                    return (_username, _password);
+                }
+                return (null, null);
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        /// <summary>One read of the webservice: the first item with a username and a password1. (null, null) when none.</summary>
+        private static async Task<(string Username, string Password)> FetchAsync()
+        {
+            try
+            {
                 using (var client = new HttpClient())
                 {
                     client.Timeout = TimeSpan.FromSeconds(30);
@@ -69,10 +91,8 @@ namespace WMSApp
 
                             if (!string.IsNullOrEmpty(user) && !string.IsNullOrEmpty(pass))
                             {
-                                _username = user;
-                                _password = pass;
                                 System.Diagnostics.Debug.WriteLine($"[FusionCredentialsService] Credentials loaded for user: {user}");
-                                return (_username, _password);
+                                return (user, pass);
                             }
                         }
                     }
@@ -85,6 +105,32 @@ namespace WMSApp
             {
                 System.Diagnostics.Debug.WriteLine($"[FusionCredentialsService] ERROR - {ex.Message}");
                 return (null, null);
+            }
+        }
+
+        /// <summary>
+        /// Reads the credentials from the webservice again, even when some are cached — used after
+        /// Fusion answers 401 (the password may have been changed in ARMODULE/fusion since the app
+        /// started). At most one read per 60 s; when the read fails the cached pair is kept.
+        /// Returns the credentials now held.
+        /// </summary>
+        public static async Task<(string Username, string Password)> RefreshAsync()
+        {
+            await _lock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (IsLoaded && DateTime.UtcNow - _lastRefresh < TimeSpan.FromSeconds(60))
+                {
+                    return (_username, _password);
+                }
+                _lastRefresh = DateTime.UtcNow;
+                var (user, pass) = await FetchAsync().ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(user) && !string.IsNullOrEmpty(pass))
+                {
+                    _username = user;
+                    _password = pass;
+                }
+                return (_username, _password);
             }
             finally
             {

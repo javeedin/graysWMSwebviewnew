@@ -2675,76 +2675,38 @@ navPanel.Controls.Add(wmsDevButton);
                     }
                 }
 
-                using (var httpClient = new HttpClient())
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Sending POST request as {_fusionUsername}...");
+                var reply = await SendFusionRestAsync(HttpMethod.Post, message.FullUrl, message.Body);
+
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Response Status: {reply.Status} {reply.StatusName}");
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Response Body: {reply.Content}");
+
+                // Handle non-success status codes (Fusion's own error, else a readable one)
+                if (!reply.Ok)
                 {
-                    httpClient.Timeout = TimeSpan.FromSeconds(120); // 2 min timeout for Oracle Fusion
-
-                    // Add Basic Auth header using Fusion credentials (from webservice)
-                    var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_fusionUsername}:{_fusionPassword}"));
-                    httpClient.DefaultRequestHeaders.Authorization =
-                        new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials);
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Added Basic Auth for Fusion user: {_fusionUsername}");
-
-                    // Add required headers for Oracle Fusion REST API
-                    httpClient.DefaultRequestHeaders.Accept.Add(
-                        new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-
-                    var content = new StringContent(
-                        message.Body ?? "{}",
-                        Encoding.UTF8,
-                        "application/json"
-                    );
-
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Sending POST request...");
-                    var response = await httpClient.PostAsync(message.FullUrl, content);
-                    string responseContent = await response.Content.ReadAsStringAsync();
-
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Response Body: {responseContent}");
-
-                    // Handle non-success status codes
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] HTTP Error: {response.StatusCode}");
-
-                        // Try to parse error response, or create one
-                        string errorData;
-                        if (!string.IsNullOrEmpty(responseContent))
-                        {
-                            errorData = responseContent;
-                        }
-                        else
-                        {
-                            errorData = JsonSerializer.Serialize(new {
-                                ReturnStatus = "Error",
-                                ErrorCode = $"HTTP_{(int)response.StatusCode}",
-                                ErrorExplanation = $"HTTP Error: {response.StatusCode}"
-                            });
-                        }
-
-                        var httpErrorMessage = new
-                        {
-                            action = "restResponse",
-                            requestId = requestId,
-                            data = errorData
-                        };
-                        wv.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(httpErrorMessage));
-                        return;
-                    }
-
-                    var resultMessage = new
+                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] HTTP Error: {reply.StatusName}");
+                    var httpErrorMessage = new
                     {
                         action = "restResponse",
                         requestId = requestId,
-                        data = responseContent
+                        data = FusionRestErrorData(reply, message.FullUrl)
                     };
-
-                    string resultJson = JsonSerializer.Serialize(resultMessage);
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Sending response back to JS. RequestId: {requestId}");
-                    wv.CoreWebView2.PostWebMessageAsJson(resultJson);
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] ✓ Response sent successfully");
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] ========================================");
+                    wv.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(httpErrorMessage));
+                    return;
                 }
+
+                var resultMessage = new
+                {
+                    action = "restResponse",
+                    requestId = requestId,
+                    data = reply.Content
+                };
+
+                string resultJson = JsonSerializer.Serialize(resultMessage);
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] Sending response back to JS. RequestId: {requestId}");
+                wv.CoreWebView2.PostWebMessageAsJson(resultJson);
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] ✓ Response sent successfully");
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION] ========================================");
             }
             catch (HttpRequestException httpEx)
             {
@@ -2861,85 +2823,38 @@ navPanel.Controls.Add(wmsDevButton);
                     }
                 }
 
-                using (var httpClient = new HttpClient())
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Sending PATCH request as {_fusionUsername}...");
+                var reply = await SendFusionRestAsync(new HttpMethod("PATCH"), message.FullUrl, message.Body);
+
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Response Status: {reply.Status} {reply.StatusName}");
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Response Body: {reply.Content}");
+
+                // Handle non-success status codes (Fusion's own error, else a readable one)
+                if (!reply.Ok)
                 {
-                    httpClient.Timeout = TimeSpan.FromSeconds(120); // 2 min timeout for Oracle Fusion
-
-                    // Add Basic Auth header using Fusion credentials (from webservice)
-                    var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_fusionUsername}:{_fusionPassword}"));
-                    httpClient.DefaultRequestHeaders.Authorization =
-                        new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials);
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Added Basic Auth for Fusion user: {_fusionUsername}");
-
-                    // Add required headers for Oracle Fusion REST API
-                    httpClient.DefaultRequestHeaders.Accept.Add(
-                        new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-
-                    var content = new StringContent(
-                        message.Body ?? "{}",
-                        Encoding.UTF8,
-                        "application/json"
-                    );
-
-                    // Create PATCH request
-                    var request = new HttpRequestMessage(new HttpMethod("PATCH"), message.FullUrl)
-                    {
-                        Content = content
-                    };
-
-                    // Copy headers from httpClient to request
-                    request.Headers.Authorization = httpClient.DefaultRequestHeaders.Authorization;
-
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Sending PATCH request...");
-                    var response = await httpClient.SendAsync(request);
-                    string responseContent = await response.Content.ReadAsStringAsync();
-
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Response Body: {responseContent}");
-
-                    // Handle non-success status codes
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] HTTP Error: {response.StatusCode}");
-
-                        // Try to parse error response, or create one
-                        string errorData;
-                        if (!string.IsNullOrEmpty(responseContent))
-                        {
-                            errorData = responseContent;
-                        }
-                        else
-                        {
-                            errorData = JsonSerializer.Serialize(new {
-                                ReturnStatus = "Error",
-                                ErrorCode = $"HTTP_{(int)response.StatusCode}",
-                                ErrorExplanation = $"HTTP Error: {response.StatusCode}"
-                            });
-                        }
-
-                        var httpErrorMessage = new
-                        {
-                            action = "restResponse",
-                            requestId = requestId,
-                            data = errorData
-                        };
-                        wv.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(httpErrorMessage));
-                        return;
-                    }
-
-                    var resultMessage = new
+                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] HTTP Error: {reply.StatusName}");
+                    var httpErrorMessage = new
                     {
                         action = "restResponse",
                         requestId = requestId,
-                        data = responseContent
+                        data = FusionRestErrorData(reply, message.FullUrl)
                     };
-
-                    string resultJson = JsonSerializer.Serialize(resultMessage);
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Sending response back to JS. RequestId: {requestId}");
-                    wv.CoreWebView2.PostWebMessageAsJson(resultJson);
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Response sent successfully");
-                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] ========================================");
+                    wv.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(httpErrorMessage));
+                    return;
                 }
+
+                var resultMessage = new
+                {
+                    action = "restResponse",
+                    requestId = requestId,
+                    data = reply.Content
+                };
+
+                string resultJson = JsonSerializer.Serialize(resultMessage);
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Sending response back to JS. RequestId: {requestId}");
+                wv.CoreWebView2.PostWebMessageAsJson(resultJson);
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] Response sent successfully");
+                System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION PATCH] ========================================");
             }
             catch (HttpRequestException httpEx)
             {
@@ -3039,36 +2954,18 @@ navPanel.Controls.Add(wmsDevButton);
                 // PostWebMessageAsJson call back to the UI thread via PostWebViewMessage.
                 string resultJson = await Task.Run(async () =>
                 {
-                    using (var httpClient = new HttpClient())
+                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Sending request with user: {_fusionUsername}");
+                    var reply = await SendFusionRestAsync(HttpMethod.Get, message.FullUrl, null).ConfigureAwait(false);
+                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Status: {reply.Status} {reply.StatusName}");
+
+                    if (!reply.Ok)
                     {
-                        httpClient.Timeout = TimeSpan.FromSeconds(120);
-
-                        var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_fusionUsername}:{_fusionPassword}"));
-                        httpClient.DefaultRequestHeaders.Authorization =
-                            new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials);
-                        httpClient.DefaultRequestHeaders.Accept.Add(
-                            new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-
-                        System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Sending request with user: {_fusionUsername}");
-                        var response = await httpClient.GetAsync(message.FullUrl).ConfigureAwait(false);
-                        string responseContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-
-                        System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Status: {(int)response.StatusCode} {response.StatusCode}");
-
-                        if (!response.IsSuccessStatusCode)
-                        {
-                            var errData = !string.IsNullOrEmpty(responseContent) ? responseContent : JsonSerializer.Serialize(new {
-                                ReturnStatus = "Error",
-                                ErrorCode = $"HTTP_{(int)response.StatusCode}",
-                                ErrorExplanation = $"HTTP Error: {response.StatusCode}"
-                            });
-                            return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, data = errData });
-                        }
-
-                        System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Response length: {responseContent.Length}");
-                        System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] ========================================");
-                        return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, data = responseContent });
+                        return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, data = FusionRestErrorData(reply, message.FullUrl) });
                     }
+
+                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Response length: {reply.Content.Length}");
+                    System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] ========================================");
+                    return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, data = reply.Content });
                 }).ConfigureAwait(false);
 
                 // Back on UI thread (via PostWebViewMessage InvokeRequired check)

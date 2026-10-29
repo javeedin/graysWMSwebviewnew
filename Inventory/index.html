@@ -457,10 +457,9 @@
                 if (error) { setBadge(false); return; }
                 try {
                     const response = typeof data === 'string' ? JSON.parse(data) : data;
+                    // Only the user name is kept: the password stays in the host, which signs every Fusion call
                     if (response.items && response.items.length > 0 &&
                         response.items[0].username && response.items[0].password1) {
-                        window.F_username = response.items[0].username;
-                        window.F_password = response.items[0].password1;
                         setBadge(true, response.items[0].username);
                     } else {
                         setBadge(false);
@@ -473,6 +472,7 @@
         })();
     </script>
 
+<script src="inv-pod.js"></script>
 <script src="../wms/wms-activity.js"></script>
 </body>
 </html>

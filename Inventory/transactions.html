@@ -9,6 +9,7 @@
     <meta http-equiv="Expires" content="0">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="inv-pod.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -780,7 +781,8 @@
         // ════════════════════════════════════════════════════════════
         // CONFIG
         // ════════════════════════════════════════════════════════════
-        var FUSION_BASE = 'https://efmh.fa.em3.oraclecloud.com/fscmRestApi/resources/11.13.18.05';
+        // The pod of the login (PROD / TEST) — inv-pod.js; it was hard-coded to PROD.
+        var FUSION_BASE = INV_POD.rest();
         var TXN_TYPES_CACHE_KEY = 'txn_transaction_types';
 
         // ── User info ────────────────────────────────────────────
@@ -799,6 +801,10 @@
         function _txnSendToCS(message, callback) {
             var reqId = 'txn_' + Date.now() + '_' + Math.random().toString(36).slice(2,7);
             message.requestId = reqId;
+            // Cache files per pod (PROD_organizations …) so PROD and TEST data never mix
+            if ((message.action === 'getInventoryCache' || message.action === 'saveInventoryCache') && message.cacheKey) {
+                message.cacheKey = INV_POD.key(message.cacheKey);
+            }
             window._txnPendingRequests[reqId] = callback;
             if (window.chrome && window.chrome.webview) {
                 window.chrome.webview.postMessage(message);
@@ -820,6 +826,8 @@
                         } else {
                             var data = resp.data;
                             if (typeof data === 'string') { try { data = JSON.parse(data); } catch(e){} }
+                            // A failed Fusion call (e.g. 401) is an error, never an empty list that gets cached
+                            if (data && data.ReturnStatus === 'Error') { cb(INV_POD.errorHtml(data), null); return; }
                             cb(null, data);
                         }
                     }
@@ -1947,9 +1955,11 @@
             document.getElementById('so-details-overlay').classList.remove('open');
         }
 
-        // Close on overlay click
-        document.getElementById('so-details-overlay').addEventListener('click', function(e) {
-            if (e.target === this) closeSoModal();
+        // Close on overlay click (the overlay is declared below this script, so attach once the page is parsed)
+        document.addEventListener('DOMContentLoaded', function() {
+            document.getElementById('so-details-overlay').addEventListener('click', function(e) {
+                if (e.target === this) closeSoModal();
+            });
         });
 
         // Close on Escape key

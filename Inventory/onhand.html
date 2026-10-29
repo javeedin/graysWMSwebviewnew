@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
+    <script src="inv-pod.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -1706,7 +1707,8 @@
 
     <script>
         // ── Config ──────────────────────────────────────────
-        var FUSION_BASE = 'https://efmh-test.fa.em3.oraclecloud.com/fscmRestApi/resources/11.13.18.05';
+        // The pod of the login (PROD / TEST) — inv-pod.js; it was hard-coded to TEST, so a PROD login got 401.
+        var FUSION_BASE = INV_POD.rest();
         var CACHE_MAX_AGE_HOURS = 24;   // refresh cache after 24 hours
 
         // ── Init ────────────────────────────────────────────
@@ -1723,6 +1725,10 @@
         function _invSendToCS(message, callback) {
             var reqId = 'inv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
             message.requestId = reqId;
+            // Cache files per pod (PROD_organizations …) so PROD and TEST data never mix
+            if ((message.action === 'getInventoryCache' || message.action === 'saveInventoryCache') && message.cacheKey) {
+                message.cacheKey = INV_POD.key(message.cacheKey);
+            }
             window._invPendingRequests[reqId] = callback;
 
             if (window.chrome && window.chrome.webview) {
@@ -1886,10 +1892,11 @@
                 if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch(e){} }
 
                 if (payload && payload.ReturnStatus === 'Error') {
-                    steps[0].status = 'error'; steps[0].value = 'Fusion error';
+                    steps[0].status = 'error';
+                    steps[0].value = payload.ErrorCode === 'HTTP_401' ? INV_POD.pod() + ' refused the user' : 'Fusion error';
                     renderProgress('org-list-content', steps, 0);
                     document.getElementById('org-list-content').innerHTML +=
-                        '<p style="color:#f56565;padding:16px;font-size:.85rem;">' + (payload.ErrorExplanation || 'Fusion API error') + '</p>';
+                        '<div style="color:#f56565;padding:16px;font-size:.85rem;text-align:center;">' + INV_POD.errorHtml(payload) + '</div>';
                     return;
                 }
 
@@ -2576,7 +2583,7 @@
                 if (payload && payload.ReturnStatus === 'Error') {
                     tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">' +
                         '<i class="fa-solid fa-triangle-exclamation" style="color:#f56565;"></i>' +
-                        '<p style="color:#f56565;">' + (payload.ErrorExplanation || 'Fusion API error') + '</p></div></td></tr>';
+                        '<p style="color:#f56565;">' + INV_POD.errorHtml(payload) + '</p></div></td></tr>';
                     count.textContent = '0 records';
                     return;
                 }
@@ -3144,7 +3151,7 @@
                 if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch(e){} }
 
                 if (payload && payload.ReturnStatus === 'Error') {
-                    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-triangle-exclamation" style="color:#f56565;"></i><p style="color:#f56565;">' + (payload.ErrorExplanation || 'Fusion API error') + '</p></div></td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-triangle-exclamation" style="color:#f56565;"></i><p style="color:#f56565;">' + INV_POD.errorHtml(payload) + '</p></div></td></tr>';
                     count.textContent = '0 records';
                     return;
                 }
