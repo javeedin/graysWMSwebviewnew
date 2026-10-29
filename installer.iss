@@ -97,6 +97,7 @@ Source: "aihub\*";        DestDir: "{app}\aihub";        Flags: ignoreversion re
 Source: "aiagent\*";      DestDir: "{app}\aiagent";      Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "teachme\*";      DestDir: "{app}\teachme";      Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "fieldapps\*";    DestDir: "{app}\fieldapps";    Excludes: "tests"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "academy\*";      DestDir: "{app}\academy";      Excludes: "tests"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "bip\*";          DestDir: "{app}\bip";          Excludes: "tests"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "debtors\*";      DestDir: "{app}\debtors";      Excludes: "tests"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "crm\*";          DestDir: "{app}\crm";          Excludes: "tests"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist

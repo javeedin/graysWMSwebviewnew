@@ -52,6 +52,8 @@ MERGE INTO wms_app_modules t USING (SELECT 'fusionmodel' AS module_code FROM dua
   WHEN NOT MATCHED THEN INSERT (module_code, title, group_name, href, description, sort_n, active, created_at) VALUES ('fusionmodel', 'Fusion Model', 'Oracle Fusion', '../fusionmodel/index.html', 'DuckDB dataset, dashboards', 19, 'Y', SYSDATE);
 MERGE INTO wms_app_modules t USING (SELECT 'powerbi' AS module_code FROM dual) s ON (t.module_code = s.module_code)
   WHEN NOT MATCHED THEN INSERT (module_code, title, group_name, href, description, sort_n, active, created_at) VALUES ('powerbi', 'Power BI', 'Oracle Fusion', '../powerbi/index.html', 'Power BI reports in the app', 20, 'Y', SYSDATE);
+MERGE INTO wms_app_modules t USING (SELECT 'academy' AS module_code FROM dual) s ON (t.module_code = s.module_code)
+  WHEN NOT MATCHED THEN INSERT (module_code, title, group_name, href, description, sort_n, active, created_at) VALUES ('academy', 'Fusion Academy', 'Oracle Fusion', '../academy/index.html', 'Oracle Fusion SCM training with live labs', 20, 'Y', SYSDATE);
 MERGE INTO wms_app_modules t USING (SELECT 'aiagent' AS module_code FROM dual) s ON (t.module_code = s.module_code)
   WHEN NOT MATCHED THEN INSERT (module_code, title, group_name, href, description, sort_n, active, created_at) VALUES ('aiagent', 'AI Agent', 'AI', '../aiagent/index.html', 'AI specialists', 21, 'Y', SYSDATE);
 MERGE INTO wms_app_modules t USING (SELECT 'aihub' AS module_code FROM dual) s ON (t.module_code = s.module_code)

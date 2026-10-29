@@ -36,6 +36,7 @@
         ['dataload', 'Data Loading', 'Oracle Fusion', '../dataload/index.html', 'FBDI templates, REST loads'],
         ['fusionmodel', 'Fusion Model', 'Oracle Fusion', '../fusionmodel/index.html', 'DuckDB dataset, dashboards'],
         ['powerbi', 'Power BI', 'Oracle Fusion', '../powerbi/index.html', 'Power BI reports in the app'],
+        ['academy', 'Fusion Academy', 'Oracle Fusion', '../academy/index.html', 'Oracle Fusion SCM training with live labs'],
         ['aiagent', 'AI Agent', 'AI', '../aiagent/index.html', 'AI specialists'],
         ['aihub', 'AI Hub', 'AI', '../aihub/index.html', 'Model gateway, evals'],
         ['aianalysis', 'AI Digital Employee', 'AI', '../aianalysis/index.html', 'Ask and operate the WMS in plain English'],
