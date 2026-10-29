@@ -89,3 +89,10 @@
 .pr-float i { color: #93c5fd; } .pr-float b { color: #fff; } .pr-float .bad { color: #fca5a5; } .pr-float .good { color: #86efac; }
 .pr-float .pr-btn { border-color: #334155; background: #1e293b; color: #e2e8f0; } .pr-float .pr-btn:hover { border-color: #93c5fd; color: #fff; }
 @media (max-width: 700px) { .pr-grep-box input { width: 120px; } .pr-table .cut { max-width: 120px; } }
+/* Actual ship date (wms/ship-date.js) */
+.pr-btn.sd { background: linear-gradient(135deg, #0ea5e9, #0369a1); border-color: #0369a1; color: #fff; }
+.pr-btn.sd:hover { filter: brightness(1.06); color: #fff; }
+.pr-trip-sd { font-size: .72rem; color: #64748b; } .pr-trip-sd i { color: #0369a1; opacity: .8; } .pr-trip-sd b { color: #0369a1; }
+.pr-trip-sd.all { color: #15803d; } .pr-trip-sd.all b, .pr-trip-sd.all i { color: #15803d; }
+.pr-asd { color: #0369a1; font-weight: 600; white-space: nowrap; } .pr-asd i { opacity: .7; margin-right: 3px; }
+.pr { grid-template-columns: minmax(0, 1fr); }   /* a wide orders table scrolls inside .pr-scroll instead of widening the page */

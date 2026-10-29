@@ -14,6 +14,9 @@
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="menu.css">
     <link rel="stylesheet" href="trip-summary.css">
+    <link rel="stylesheet" href="trip-items.css">
+    <link rel="stylesheet" href="trip-agent.css">
+    <link rel="stylesheet" href="ship-date.css">
     <link rel="stylesheet" href="pick-release.css">
     <link rel="stylesheet" href="autopilot.css">
     <link rel="stylesheet" href="picker-app.css">
@@ -98,7 +101,7 @@
         <div class="logo">
             <i class="fas fa-warehouse"></i>
             <span>WMS</span>
-<span id="app-version-badge" style="font-size: 9px; background: #4CAF50; color: white; padding: 2px 5px; border-radius: 3px; margin-left: 8px; font-weight: 600;">v12.1.0</span>
+<span id="app-version-badge" style="font-size: 9px; background: #4CAF50; color: white; padding: 2px 5px; border-radius: 3px; margin-left: 8px; font-weight: 600;">v13.0.0</span>
             <span id="current-page-title" style="font-size: 14px; color: #2d3748; margin-left: 20px; font-weight: 700;"></span>
         </div>
         <div class="module-buttons">
@@ -340,6 +343,9 @@
                             <div class="tab-item" data-tab="future-trip" title="Pinned trips — the trips you pinned from the trip cards, plus the Future trip 999999999 (orders without a real trip yet)">
                                 <span><i class="fas fa-thumbtack" style="color:#b45309;"></i> Pinned Trips <span class="wms-pin-count" style="display:none;background:#fde68a;color:#78350f;border-radius:10px;padding:0 6px;font-size:.68rem;font-weight:800;margin-left:4px;"></span></span>
                             </div>
+                            <div class="tab-item" data-tab="trip-items" title="Trip items — every line of every trip fetched: the order lines with their items, the items added up for the day, and the Fusion shipment lines of all trips">
+                                <span><i class="fas fa-boxes" style="color:#1e3a8a;"></i> Trip Items <span class="ti-count" style="display:none;background:#dbeafe;color:#1e3a8a;border-radius:10px;padding:0 6px;font-size:.68rem;font-weight:800;margin-left:4px;"></span></span>
+                            </div>
                         </div>
                     </div>
                     <div id="trip-tab-content" class="tab-content">
@@ -522,6 +528,10 @@
                         <!-- Pinned Trips (pinned trips + the Future trip 999999999) Tab Pane — wms/future-trip.js -->
                         <div id="trip-future-trip-tab" class="tab-pane">
                             <div id="future-trip-root"></div>
+                        </div>
+                        <!-- Trip Items (every line of every trip fetched: order lines, by item, Fusion shipment lines) Tab Pane — wms/trip-items.js -->
+                        <div id="trip-trip-items-tab" class="tab-pane">
+                            <div id="trip-items-root"></div>
                         </div>
                     </div>
                 </div>
@@ -3685,15 +3695,7 @@
                                             <i class="fas fa-ban"></i> Check cancellation lines
                                         </button>
                                         <span id="sa-detail-status-badge" style="padding: 4px 12px; border-radius: 12px; font-size: 11px; font-weight: 700;"></span>
-                                        <button id="sa-btn-start" onclick="saStartAgent()" style="background: #059669; color: white; border: none; padding: 0.35rem 0.9rem; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 600; display: none;">
-                                            <i class="fas fa-play"></i> Start
-                                        </button>
-                                        <button id="sa-btn-pause" onclick="saPauseAgent()" style="background: #d97706; color: white; border: none; padding: 0.35rem 0.9rem; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 600; display: none;">
-                                            <i class="fas fa-pause"></i> Pause
-                                        </button>
-                                        <button id="sa-btn-stop" onclick="saStopAgent()" style="background: #dc2626; color: white; border: none; padding: 0.35rem 0.9rem; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 600; display: none;">
-                                            <i class="fas fa-stop"></i> Stop
-                                        </button>
+                                        <!-- Start / Pause / Stop were removed: agents are no longer started (their trips are worked from the agent page itself) -->
                                         <button id="sa-btn-close-agent" onclick="saCloseAgent()" style="background: #475569; color: white; border: none; padding: 0.35rem 0.9rem; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 600;" title="Close this agent permanently">
                                             <i class="fas fa-times-circle"></i> Close Agent
                                         </button>
@@ -8062,7 +8064,7 @@
                             <p style="margin: 0; color: #6b7280; font-size: 13px;">Connect to any API, explore and visualise data interactively</p>
                         </div>
                         <div style="display: flex; gap: 0.5rem; align-items: center;">
-                            <span id="bi-version-badge" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700;">v12.1.0</span>
+                            <span id="bi-version-badge" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700;">v13.0.0</span>
                         </div>
                     </div>
 
@@ -8609,6 +8611,9 @@
         document.write('<script src="future-trip.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="trip-summary.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="trip-filter.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
+        document.write('<script src="ship-date.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
+        document.write('<script src="trip-items.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
+        document.write('<script src="trip-agent.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="pick-release.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="cancel-rules.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="autopilot.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');

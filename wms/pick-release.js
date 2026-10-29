@@ -25,6 +25,10 @@
 //                      STOPPED / INTERRUPTED, counts, started / ended, heartbeat, next iteration time, PC, user
 //   w2_pr_run_orders   run × order: result of the last try (OK / FAILED / SKIPPED), message, tries, iteration, released after
 //   w2_pr_log          run × iteration × line: the run log
+//   w2_pr_asd          pod × trip_date × order: the actual ship date (WMS_ACTUAL_SHIPDATE, latest SUCCESS) as last read
+// Actual ship date · n orders (Trips card): the shared dialog of wms/ship-date.js for every sales order of the ticked trips —
+// each order's shipments read live, one ShipmentUpdate per shipment, results in WMS_ACTUAL_SHIPDATE (source WMS_PICK_RELEASE);
+// the orders grid has an Actual ship date column and every trip card says how many of its orders have one.
 // On open the page draws the date from DuckDB first (trips, orders, the runs of the date, the last log); a RUNNING run
 // whose heartbeat is older than 3 minutes (the window was closed) is marked INTERRUPTED. Without DuckDB (an exe built
 // before WMS 2.0) everything still runs, only nothing is kept.
@@ -130,7 +134,8 @@
         w2_pr_runs: ['run_id', 'pod', 'trip_date', 'trips', 'trip_count', 'orders_total', 'scope', 'later', 'mode', 'warehouse', 'parallel', 'iterations', 'iteration', 'pause_s',
             'status', 'ok_count', 'failed_count', 'skipped_count', 'released_count', 'started_at', 'ended_at', 'hb', 'next_at', 'pc', 'by_user', 'message'],
         w2_pr_run_orders: ['run_id', 'pod', 'trip_date', 'trip_id', 'order_number', 'account_name', 'order_type', 'lines', 'released_before', 'result', 'message', 'tries', 'iteration', 'last_ts', 'ms', 'released_after'],
-        w2_pr_log: ['run_id', 'iteration', 'n', 'ts', 'level', 'text']
+        w2_pr_log: ['run_id', 'iteration', 'n', 'ts', 'level', 'text'],
+        w2_pr_asd: ['pod', 'trip_date', 'trip_id', 'order_number', 'asd', 'asd_shp', 'read_at']
     };
 
     // ─── state ─────────────────────────────────────────────────────────────────
@@ -145,7 +150,8 @@
         view: null,               // a run shown in the grid when no run is live
         viewOrders: [], viewLog: [],
         grep: '',
-        tab: 'orders'             // 'orders' | 'log' | 'runs'
+        tab: 'orders',            // 'orders' | 'log' | 'runs'
+        asd: {}, asdAt: '', asdBusy: false   // order → {d, shp}: actual ship date (WMS_ACTUAL_SHIPDATE)
     };
     var SET = Object.assign({ mode: 'lots', wh: 'GIC', par: 2, iter: 2, pause: 60, scope: 'notreleased', later: 'left' }, ls('wms.pr.set') || {});
     SET.mode = 'lots';          // always with lots (the Mode control is disabled)
@@ -213,6 +219,7 @@
                 list.forEach(function (t) { t.orders.forEach(function (r) { ords.push(orderRow(pod, date, t.trip_id, r, at)); }); });
                 return DB.put('w2_pr_trips', { pod: pod, trip_date: date }, trips).then(function () { return DB.put('w2_pr_trip_orders', { pod: pod, trip_date: date }, ords); });
             });
+            loadAsd();
         }, function (e) {
             st.loading = false; st.error = String(e && e.message || e); paint();
             note('Trips not read: ' + st.error, 'error');
@@ -224,12 +231,63 @@
             lines: String(num(pick(r, ['order_lines', 'ORDER_LINES', 'line_count', 'LINE_COUNT', 'TOTAL_LINES']))), picker: pick(r, ['picker', 'PICKER', 'PICKER_NAME', 'picker_name']) || '',
             released: r.__rel ? 'Y' : 'N', cancelled: r.__can ? 'Y' : 'N', s2v: r.__s2v ? 'Y' : 'N', read_at: at, raw_json: JSON.stringify(r).slice(0, 8000) };
     }
+    /** The sales orders of trips (no cancelled lines, no Store to Van / Van to Store — those have no Fusion shipment). */
+    function salesOrders(trips) {
+        var out = [], seen = {};
+        trips.forEach(function (t) { t.orders.forEach(function (r) {
+            if (r.__can || r.__s2v || !r.__o || seen[r.__o]) return; seen[r.__o] = 1;
+            out.push({ order: r.__o, trip_id: t.trip_id, trip_date: st.date, lorry: t.lorry, customer: pick(r, ['ACCOUNT_NAME', 'account_name', 'CUSTOMER_NAME', 'customer_name']) || '',
+                account: pick(r, ['ACCOUNT_NUMBER', 'account_number', 'CUSTOMER_NUMBER', 'customer_number']) || '', order_type: pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '',
+                header_id: pick(r, ['HEADER_ID', 'header_id', 'SOURCE_ORDER_ID', 'source_order_id']) || '', order_date: pick(r, ['ORDER_DATE', 'order_date']) || '' });
+        }); });
+        return out;
+    }
+    /** The actual ship date of every order of the date (WMS_ACTUAL_SHIPDATE, one gateway query per 300 orders) → page + DuckDB. */
+    function loadAsd() {
+        if (typeof window.wmsShipDates !== 'function' || st.asdBusy) return Promise.resolve();
+        var pod = st.pod, date = st.date, list = salesOrders(st.trips);
+        if (!list.length) return Promise.resolve();
+        st.asdBusy = true;
+        return window.wmsShipDates(list.map(function (o) { return o.order; }), pod).then(function (map) {
+            st.asdBusy = false;
+            if (st.pod !== pod || st.date !== date) return;
+            st.asd = map || {}; st.asdAt = ts(); paint();
+            saveAsd(pod, date, list);
+        }, function (e) { st.asdBusy = false; console.warn('[Pick Release] actual ship dates not read:', e && e.message || e); });
+    }
+    function saveAsd(pod, date, list) {
+        var at = ts();
+        DB.serial(function () {
+            return DB.put('w2_pr_asd', { pod: pod, trip_date: date }, list.map(function (o) { var a = st.asd[o.order] || {}; return { pod: pod, trip_date: date, trip_id: o.trip_id, order_number: o.order, asd: a.d || '', asd_shp: a.shp || '', read_at: at }; }));
+        });
+    }
+    /** Actual ship date for every sales order of the ticked trips — the shared dialog of ship-date.js. */
+    function shipDate() {
+        if (!window.WmsShipDate) { note('The actual ship date dialog (ship-date.js) is not loaded — refresh the page.', 'error'); return; }
+        var trips = st.trips.filter(function (t) { return st.selected[t.trip_id]; });
+        if (!trips.length) { note('Tick the trips first.', 'info'); return; }
+        var list = salesOrders(trips), pod = st.pod, date = st.date;
+        if (!list.length) { note('The ticked trips have no sales orders (Store to Van / Van to Store and cancelled orders have no Fusion shipment).', 'info'); return; }
+        var all = list.every(function (o) { return st.asd[o.order] !== undefined; }) || !!st.asdAt, cur = {};
+        list.forEach(function (o) { if (st.asd[o.order]) cur[o.order] = st.asd[o.order]; });
+        window.WmsShipDate.open({
+            title: 'Actual ship date — ' + (trips.length === 1 ? 'trip ' + trips[0].trip_id : trips.length + ' trips') + ' · ' + (dayName(date) ? dayName(date) + ' ' : '') + ddmmyyyy(date),
+            pod: pod, orders: list, source: 'WMS_PICK_RELEASE', current: all ? cur : null,
+            onDone: function (res) {
+                if (st.pod !== pod || st.date !== date) return;
+                Object.keys(res.byOrder || {}).forEach(function (o) { var x = res.byOrder[o]; if ((x.state === 'OK' || x.state === 'PART') && x.shown) st.asd[o] = { d: x.shown, shp: (x.shipments || []).join(', ') }; });
+                saveAsd(pod, date, salesOrders(st.trips));
+                paint();
+            }
+        });
+    }
     /** The date from DuckDB: trips, their orders, the runs of the date. */
     function loadDb() {
         var pod = st.pod, date = st.date;
         var w = ' WHERE pod = ' + lit(pod) + ' AND trip_date = ' + lit(date);
-        return DB.qs(['SELECT * FROM w2_pr_trips' + w + ' ORDER BY CAST(trip_id AS BIGINT)', 'SELECT * FROM w2_pr_trip_orders' + w, 'SELECT * FROM w2_pr_runs' + w + ' ORDER BY started_at DESC LIMIT 50']).then(function (r) {
+        return DB.qs(['SELECT * FROM w2_pr_trips' + w + ' ORDER BY CAST(trip_id AS BIGINT)', 'SELECT * FROM w2_pr_trip_orders' + w, 'SELECT * FROM w2_pr_runs' + w + ' ORDER BY started_at DESC LIMIT 50', 'SELECT * FROM w2_pr_asd' + w]).then(function (r) {
             if (st.pod !== pod || st.date !== date) return;
+            st.asd = {}; (r[3] || []).forEach(function (x) { st.asd[x.order_number] = { d: x.asd || '', shp: x.asd_shp || '' }; if (!st.asdAt || x.read_at < st.asdAt) st.asdAt = x.read_at; });
             var byTrip = {}; r[1].forEach(function (o) { (byTrip[o.trip_id] = byTrip[o.trip_id] || []).push(o); });
             if (r[0].length) {
                 st.trips = r[0].map(function (t) {
@@ -241,6 +299,7 @@
                     return x;
                 });
                 st.source = 'duckdb'; st.readAt = r[0][0].read_at;
+                if (!(r[3] || []).length) loadAsd();        // kept before this page kept the ship dates: read them once
             }
             st.runs = r[2];
             // a run that says RUNNING / WAITING but whose window is gone (heartbeat older than 3 minutes) is INTERRUPTED
@@ -452,7 +511,9 @@
             '<span class="pr-src" id="pr-src"></span></div></div>' +
             '<div class="pr-card"><div class="pr-row pr-trips-head"><h3>Trips <span class="pr-day" id="pr-day"></span></h3>' +
             '<button class="pr-btn sm" id="pr-all">Tick all</button><button class="pr-btn sm" id="pr-notrel">Tick trips with orders not released</button><button class="pr-btn sm" id="pr-none">Untick all</button>' +
-            '<span class="grow"></span><span class="pr-count" id="pr-tcount"></span></div><div class="pr-trips" id="pr-trips"></div></div>' +
+            '<span class="grow"></span><span class="pr-count" id="pr-tcount"></span>' +
+            '<button class="pr-btn sd" id="pr-sd" title="Set the actual ship date in Fusion for every sales order of the ticked trips — each order\'s shipments are read live, one ShipmentUpdate per shipment, like All Shipment Lines"><i class="fas fa-calendar-check"></i> Actual ship date · <span id="pr-sdn">0</span> order(s)</button>' +
+            '</div><div class="pr-trips" id="pr-trips"></div></div>' +
             '<div class="pr-card"><div class="pr-row pr-opts">' +
             '<label title="Always with lots: order lines → pick wave → open picks → lots, like Trip Details › Pick Release › With lots">Mode <select id="pr-mode" disabled><option value="lots">With lots — wave, picks, lots</option></select></label>' +
             '<label id="pr-wh-l" title="The warehouse (inventory organisation) of the pick wave">Warehouse <input id="pr-wh" style="width:70px"></label>' +
@@ -486,6 +547,7 @@
         var save = function () { SET = { mode: 'lots', wh: $('pr-wh').value.trim() || 'GIC', scope: $('pr-scope').value, par: +$('pr-par').value, iter: +$('pr-iter').value, pause: +$('pr-pause').value, later: $('pr-later').value }; ls('wms.pr.set', SET); paintCount(); };
         ['pr-mode', 'pr-wh', 'pr-scope', 'pr-par', 'pr-iter', 'pr-pause', 'pr-later'].forEach(function (id) { $(id).onchange = save; });
         $('pr-go').onclick = start;
+        $('pr-sd').onclick = shipDate;
         r.querySelectorAll('.pr-tabs [data-t]').forEach(function (b) { b.onclick = function () { st.tab = b.dataset.t; paint(); }; });
         var g = $('pr-grep'), tm = null;
         g.oninput = function () { clearTimeout(tm); tm = setTimeout(function () { st.grep = g.value; paintBody(); }, 120); };
@@ -500,7 +562,7 @@
             paint();
         };
     }
-    function reset() { st.trips = []; st.source = ''; st.selected = {}; st.runs = []; st.view = null; st.viewOrders = []; st.viewLog = []; st.error = ''; paint(); if (DB.on()) loadDb(); }
+    function reset() { st.trips = []; st.source = ''; st.selected = {}; st.runs = []; st.view = null; st.viewOrders = []; st.viewLog = []; st.error = ''; st.asd = {}; st.asdAt = ''; paint(); if (DB.on()) loadDb(); }
 
     function paint() {
         var r = root(); if (!r || !r.querySelector('.pr')) return;
@@ -520,6 +582,7 @@
         box.innerHTML = st.trips.map(function (t) {
             var on = !!st.selected[t.trip_id], live = t.count - t.cancelled, pct = live ? Math.round(100 * t.released / live) : 0, lr = last[t.trip_id];
             var prio = String(t.priority || '').toLowerCase();
+            var so = salesOrders([t]), sdN = so.filter(function (o) { return st.asd[o.order] && st.asd[o.order].d; }).length;
             return '<div class="pr-trip' + (on ? ' on' : '') + (t.notReleased ? '' : ' done') + '" data-trip="' + esc(t.trip_id) + '">' +
                 '<div class="pr-trip-top"><input type="checkbox"' + (on ? ' checked' : '') + ' tabindex="-1"><b class="mono">Trip ' + esc(t.trip_id) + '</b>' + (t.bay ? '<span class="pr-pill">bay ' + esc(t.bay) + '</span>' : '') +
                 (t.priority ? '<span class="pr-pill ' + (/high|^1$|^10$/.test(prio) ? 'hi' : /low/.test(prio) ? 'lo' : '') + '">' + esc(t.priority) + '</span>' : '') + '<span class="grow"></span>' +
@@ -527,6 +590,7 @@
                 '<div class="pr-trip-lorry"><i class="fas fa-truck"></i> ' + esc(t.lorry || '—') + '</div>' +
                 '<div class="pr-trip-n"><span><b>' + live + '</b> order' + (live === 1 ? '' : 's') + '</span><span class="' + (t.notReleased ? 'warn' : 'good') + '"><b>' + t.released + '</b> released</span>' +
                 (t.notReleased ? '<span class="warn"><b>' + t.notReleased + '</b> not released</span>' : '') + (t.s2v ? '<span class="muted" title="Store to Van / Van to Store — the WMS allocates lots for these">' + t.s2v + ' S2V</span>' : '') + (t.cancelled ? '<span class="muted">' + t.cancelled + ' cancelled</span>' : '') + '</div>' +
+                (so.length && (st.asdAt || sdN) ? '<div class="pr-trip-sd' + (sdN === so.length ? ' all' : '') + '" title="Sales orders of this trip with an actual ship date (WMS_ACTUAL_SHIPDATE)"><i class="fas fa-truck-fast"></i> ship date <b>' + sdN + '</b> / ' + so.length + '</div>' : '') +
                 '<div class="pr-bar"><b style="width:' + pct + '%"></b></div>' +
                 '<div class="pr-trip-foot">' + (lr ? '<span title="Last run ' + esc(lr.run_id) + ' · ' + esc(lr.status) + '">last run ' + esc(hm(lr.started_at)) + ' · ' + esc(lr.status.toLowerCase()) + ' · ' + esc(lr.iteration) + '/' + esc(lr.iterations) + '</span>' : '<span class="muted">no run today</span>') +
                 '<span class="grow"></span>' + (typeof window.openTripDetails === 'function' ? '<a href="#" class="pr-open" data-open="' + esc(t.trip_id) + '" title="Open the trip in its own tab">Open</a>' : '') + '</div></div>';
@@ -541,6 +605,8 @@
         var n = 0;
         st.trips.filter(function (t) { return st.selected[t.trip_id]; }).forEach(function (t) { t.orders.forEach(function (o) { if (o.__can || o.__s2v) return; if (SET.scope === 'notreleased' && o.__rel) return; n++; }); });
         r.querySelector('#pr-gon').textContent = n;
+        var sdn = salesOrders(st.trips.filter(function (t) { return st.selected[t.trip_id]; })).length;
+        r.querySelector('#pr-sdn').textContent = sdn; r.querySelector('#pr-sd').disabled = !sdn;
         r.querySelector('#pr-go').disabled = !!R.run;
         r.querySelector('#pr-go').title = R.run ? 'A run is going — stop it first' : '';
     }
@@ -590,6 +656,10 @@
         var m = { OK: 'ok', FAILED: 'bad', RUNNING: 'run', PENDING: 'wait', SKIPPED: 'dim' };
         return result ? '<span class="pr-res ' + (m[result] || '') + '">' + (result === 'RUNNING' ? '<i class="fas fa-spinner fa-spin"></i> ' : '') + esc(result) + '</span>' : '<span class="muted">—</span>';
     }
+    function asdCell(order) {
+        var a = st.asd[order];
+        return '<td>' + (a && a.d ? '<span class="pr-asd" title="Actual ship date sent to Fusion: ' + esc(a.d + (a.shp ? ' · shipment(s) ' + a.shp : '')) + '"><i class="fas fa-truck-fast"></i> ' + esc(a.d) + '</span>' : '<span class="muted">—</span>') + '</td>';
+    }
     function yn(v, good) { return v === 'Y' ? '<span class="' + (good === false ? 'muted' : 'good') + '"><i class="fas fa-check"></i> yes</span>' : v === 'N' ? '<span class="warn">no</span>' : '<span class="muted">—</span>'; }
     function paintBody() {
         var r = root(); if (!r || !r.querySelector('.pr')) return;
@@ -601,10 +671,10 @@
             gn.textContent = st.grep ? list.length + ' of ' + all.length : '';
             if (!all.length) { body.innerHTML = '<div class="pr-empty">' + (st.trips.length ? 'Tick a trip to see its orders.' : 'No orders.') + '</div>'; return; }
             var canOpen = typeof window.editTripOrder === 'function';
-            body.innerHTML = '<div class="pr-scroll"><table class="pr-table"><thead><tr><th>Trip</th><th>Order</th><th>Customer</th><th>Type</th><th class="num">Lines</th><th>Released before</th><th>Result</th><th>Message</th><th class="num">Tries</th><th class="num">Iter.</th><th>Last try</th><th class="num">ms</th><th>Released after</th></tr></thead><tbody>' +
+            body.innerHTML = '<div class="pr-scroll"><table class="pr-table"><thead><tr><th>Trip</th><th>Order</th><th>Customer</th><th>Type</th><th>Actual ship date</th><th class="num">Lines</th><th>Released before</th><th>Result</th><th>Message</th><th class="num">Tries</th><th class="num">Iter.</th><th>Last try</th><th class="num">ms</th><th>Released after</th></tr></thead><tbody>' +
                 list.map(function (o) {
                     return '<tr class="' + (o.result === 'FAILED' ? 'bad' : o.result === 'OK' ? 'ok' : '') + '"><td class="mono">' + esc(o.trip_id) + '</td><td class="mono">' + (canOpen && o.__row ? '<a href="#" data-od="' + esc(o.order_number) + '" data-trip="' + esc(o.trip_id) + '" title="Open the order details">' + esc(o.order_number) + '</a>' : esc(o.order_number)) + '</td>' +
-                        '<td class="cut" title="' + esc(o.account_name) + '">' + esc(o.account_name) + '</td><td class="cut" title="' + esc(o.order_type) + '">' + esc(o.order_type) + '</td><td class="num">' + esc(o.lines) + '</td><td>' + yn(o.released_before, false) + '</td><td>' + pill(o.result) + '</td>' +
+                        '<td class="cut" title="' + esc(o.account_name) + '">' + esc(o.account_name) + '</td><td class="cut" title="' + esc(o.order_type) + '">' + esc(o.order_type) + '</td>' + asdCell(o.order_number) + '<td class="num">' + esc(o.lines) + '</td><td>' + yn(o.released_before, false) + '</td><td>' + pill(o.result) + '</td>' +
                         '<td class="cut msg" title="' + esc(o.message) + '">' + esc(o.message) + '</td><td class="num">' + esc(o.tries) + '</td><td class="num">' + esc(o.iteration) + '</td><td class="mono">' + esc(hm(o.last_ts) || (o.last_ts ? String(o.last_ts).slice(0, 16) : '')) + '</td><td class="num">' + esc(o.ms) + '</td><td>' + yn(o.released_after) + '</td></tr>';
                 }).join('') + '</tbody></table></div>';
             body.querySelectorAll('[data-od]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); var o = all.filter(function (x) { return x.order_number === a.dataset.od && x.trip_id === a.dataset.trip; })[0]; if (o && o.__row) { try { window.currentTripInstance = st.pod; window.editTripOrder(o.__row); } catch (err) { note('Could not open the order: ' + err.message, 'error'); } } }; });
@@ -628,7 +698,7 @@
         var rows, cols;
         if (st.tab === 'runs') { rows = st.runs; cols = COLS.w2_pr_runs; }
         else if (st.tab === 'log') { rows = shown(R.run ? R.run.log : st.viewLog); cols = ['ts', 'iteration', 'level', 'text']; rows = rows.map(function (l) { return { ts: l.ts, iteration: l.iteration != null ? l.iteration : l.iter, level: l.level, text: l.text }; }); }
-        else { rows = shown(liveOrders()); cols = ['trip_id', 'order_number', 'account_name', 'order_type', 'lines', 'released_before', 'result', 'message', 'tries', 'iteration', 'last_ts', 'ms', 'released_after']; }
+        else { rows = shown(liveOrders()).map(function (o) { var a = st.asd[o.order_number]; return Object.assign({}, o, { actual_ship_date: a ? a.d : '' }); }); cols = ['trip_id', 'order_number', 'account_name', 'order_type', 'actual_ship_date', 'lines', 'released_before', 'result', 'message', 'tries', 'iteration', 'last_ts', 'ms', 'released_after']; }
         if (!rows.length) { note('Nothing to download.', 'info'); return; }
         var q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
         var text = cols.join(',') + '\n' + rows.map(function (r) { return cols.map(function (c) { return q(r[c]); }).join(','); }).join('\n');
@@ -658,7 +728,7 @@
             shell(); paint();
             DB.probe().then(function (ok) { paint(); if (ok && !st.trips.length && !st.loading) loadDb(); });
         },
-        load: load, start: start, stop: stop, state: st, run: function () { return R.run; }, settings: function () { return SET; }, isReleased: isReleased, DB: DB
+        load: load, start: start, stop: stop, state: st, shipDate: shipDate, loadAsd: loadAsd, run: function () { return R.run; }, settings: function () { return SET; }, isReleased: isReleased, DB: DB
     };
     // the toolbar's trip date moves this page too (not during a run; the page's own date controls still work)
     (function () { var reg = function () { if (window.wmsTripDate) window.wmsTripDate.on(function (d) { if (R.run || st.date === d) return; st.date = d; var inp = root() && root().querySelector('#pr-date'); if (inp) { inp.value = d; reset(); } }); }; if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', reg); else reg(); })();
