@@ -10,7 +10,12 @@
 //       (a step whose answer says success:false / status error / error fails the order — the dialog only shows the answers)
 //       No lots  : POST TRIPMANAGEMENT/trip/pickrelease/oneorder/{order}?P_TRIP_ID1={trip}&P_INSTANCE_NAME={pod}   (not offered)
 //     "Orders at a time" = how many orders are sent to Fusion at once (1 = one after another, like the dialog); default 2.
-//     Store to Van / Van to Store orders are skipped (the WMS allocates lots for them — Store Transactions).
+//   · Store to Van orders are released the way Trip Details › "Allocate Lots for S2V" does it (wms/app.js allocateLotsForS2V /
+//     processS2VOrders): POST WAREHOUSEMANAGEMENT/trip/fetchlotdetails {p_trx_number, p_instance_name} per order
+//     (SOURCE_ORDER_NUMBER, else ORDER_NUMBER) → {success, message, recordCount}. They take one of the "orders at a time"
+//     slots but never run two at once (the dialog does them one after another, 0.5 s apart) — sales orders go on beside them.
+//     A Store to Van order counts as released once it has lots: lot_count / picks_count > 0 or pick confirmed (its
+//     PICK_SLIP_NO is always the order number, so the sales-order rule cannot be used). Van to Store orders are skipped.
 //   · Iterations: the run goes over the orders again after a pause (default 1 minute): iteration 1 releases the chosen
 //     orders, then the trips are read again (GETTRIPDETAILS/{trip} → released or not per order), pause, iteration 2 …
 //     Later iterations take the orders that are still not released + the ones that failed (or every order again).
@@ -38,7 +43,7 @@
     var ORDS = 'https://g09254cbbf8e7af-graysprod.adb.eu-frankfurt-1.oraclecloudapps.com/ords/WKSP_GRAYSAPP';
     var WM = ORDS + '/WAREHOUSEMANAGEMENT', TM = ORDS + '/TRIPMANAGEMENT';
     var PAGE = 'pick-release';
-    var S2V = /store to van|van to store|^s2v$/i;
+    var S2V = /store to van|^s2v$/i, V2S = /van to store|^v2s$/i;      // Store to Van = allocate lots (fetchlotdetails); Van to Store = nothing to release
     var PAUSES = [[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes']];
 
     var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
@@ -72,9 +77,20 @@
     function dur(ms) { var s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + pad2(s % 60) + ' s'; }
     function mmss(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + pad2(s % 60); }
     function orderOf(r) { return String(pick(r, ['ORDER_NUMBER', 'order_number', 'SOURCE_ORDER_NUMBER', 'source_order_number']) || '').trim(); }
-    /** Released = what the Trip Details summary counts as released (PICK_RELEASE_STATUS, picks / lots, pick slip, release date, or a later stage). */
+    /** The number Allocate Lots sends for a Store to Van order (wms/app.js processS2VOrders: SOURCE_ORDER_NUMBER, else ORDER_NUMBER). */
+    function trxOf(r) { return String(pick(r, ['SOURCE_ORDER_NUMBER', 'source_order_number', 'ORDER_NUMBER', 'order_number']) || '').trim(); }
+    function typeIs(r, re, prefix) {
+        var ty = [pick(r, ['ORDER_TYPE', 'order_type']), pick(r, ['ORDER_TYPE_CODE', 'order_type_code'])].map(function (v) { return String(v == null ? '' : v).trim(); });
+        if (ty[0] || ty[1]) return re.test(ty[0]) || re.test(ty[1]);
+        return prefix.test(orderOf(r));                                 // no type on the row: the WMS number S2V-… / V2S-…
+    }
+    function isS2V(r) { return typeIs(r, S2V, /^S2V-/i); }
+    function isV2S(r) { return !isS2V(r) && typeIs(r, V2S, /^V2S-/i); }
+    /** Released = what the Trip Details summary counts as released (PICK_RELEASE_STATUS, picks / lots, pick slip, release date, or a later stage).
+     *  A Store to Van order = lots allocated (WMS_STORE_TRANSACTION_LOTS → lot_count / picks_count), pick confirmed or processed. */
     function isReleased(r) {
         var st = String(pick(r, ['LINE_STATUS', 'line_status', 'STATUS']) || '');
+        if (isS2V(r)) return num(pick(r, ['lot_count', 'LOT_COUNT'])) > 0 || num(pick(r, ['picks_count', 'PICKS_COUNT'])) > 0 || yes(pick(r, ['PICK_CONFIRM_ST', 'pick_confirm_st'])) || /success|processed|complete|closed/i.test(st);
         return yes(pick(r, ['PICK_CONFIRM_ST', 'pick_confirm_st'])) || yes(pick(r, ['SHIP_CONFIRM_ST', 'ship_confirm_st'])) || /closed|interfac|billing|billed|invoic|shipped/i.test(st) ||
             yes(pick(r, ['PICK_RELEASE_STATUS', 'pick_release_status'])) || num(pick(r, ['picks_count', 'PICKS_COUNT'])) > 0 || num(pick(r, ['lot_count', 'LOT_COUNT'])) > 0 ||
             !!pick(r, ['PICK_SLIP_NO', 'pick_slip_no', 'RELEASE_DATE', 'release_date']);
@@ -129,11 +145,11 @@
         serial: function (fn) { var p = DB.io.then(fn, fn); DB.io = p.catch(function (e) { console.warn('[Pick Release] DuckDB write failed:', e && e.message || e); }); return p; }
     };
     var COLS = {
-        w2_pr_trips: ['pod', 'trip_date', 'trip_id', 'lorry', 'loading_bay', 'priority', 'orders', 'released', 'not_released', 's2v', 'cancelled', 'read_at'],
-        w2_pr_trip_orders: ['pod', 'trip_date', 'trip_id', 'order_number', 'account_name', 'order_type', 'line_status', 'lines', 'picker', 'released', 'cancelled', 's2v', 'read_at', 'raw_json'],
+        w2_pr_trips: ['pod', 'trip_date', 'trip_id', 'lorry', 'loading_bay', 'priority', 'orders', 'released', 'not_released', 's2v', 's2v_released', 'v2s', 'cancelled', 'read_at'],
+        w2_pr_trip_orders: ['pod', 'trip_date', 'trip_id', 'order_number', 'account_name', 'order_type', 'line_status', 'lines', 'picker', 'released', 'cancelled', 's2v', 'v2s', 'read_at', 'raw_json'],
         w2_pr_runs: ['run_id', 'pod', 'trip_date', 'trips', 'trip_count', 'orders_total', 'scope', 'later', 'mode', 'warehouse', 'parallel', 'iterations', 'iteration', 'pause_s',
             'status', 'ok_count', 'failed_count', 'skipped_count', 'released_count', 'started_at', 'ended_at', 'hb', 'next_at', 'pc', 'by_user', 'message'],
-        w2_pr_run_orders: ['run_id', 'pod', 'trip_date', 'trip_id', 'order_number', 'account_name', 'order_type', 'lines', 'released_before', 'result', 'message', 'tries', 'iteration', 'last_ts', 'ms', 'released_after'],
+        w2_pr_run_orders: ['run_id', 'pod', 'trip_date', 'trip_id', 'order_number', 'account_name', 'order_type', 'kind', 'lines', 'released_before', 'result', 'message', 'tries', 'iteration', 'last_ts', 'ms', 'released_after'],
         w2_pr_log: ['run_id', 'iteration', 'n', 'ts', 'level', 'text'],
         w2_pr_asd: ['pod', 'trip_date', 'trip_id', 'order_number', 'asd', 'asd_shp', 'read_at']
     };
@@ -141,7 +157,7 @@
     // ─── state ─────────────────────────────────────────────────────────────────
     var st = {
         pod: null, date: null,
-        trips: [],                // [{trip_id, lorry, bay, priority, orders:[row], released, notReleased, s2v, cancelled, read_at}]
+        trips: [],                // [{trip_id, lorry, bay, priority, orders:[row], released, notReleased, s2v, s2vRel, v2s, cancelled, read_at}]
         orders: {},               // trip_id → [order rows (GETTRIPDETAILS/{trip})]
         selected: {},             // trip_id → true
         source: '',               // 'apex' | 'duckdb' | ''
@@ -175,14 +191,23 @@
     function ordersOfTrip(pod, tripId) {
         return get(WM + '/GETTRIPDETAILS/' + encodeURIComponent(tripId) + '?P_INSTANCE_NAME=' + encodeURIComponent(pod)).then(function (r) { return items(r).filter(orderOf); });
     }
-    function decorate(t, rows) {
-        t.orders = rows; t.released = 0; t.notReleased = 0; t.s2v = 0; t.cancelled = 0;
+    /** Flags of one order row: number, cancelled, Store to Van, Van to Store, released (by its own rule). */
+    function flag(r) {
+        r.__o = orderOf(r); r.__can = isCancelled(r); r.__s2v = isS2V(r); r.__v2s = !r.__s2v && isV2S(r); r.__rel = !r.__v2s && isReleased(r);
+        return r;
+    }
+    /** A trip's counts: released / not released take sales orders AND Store to Van orders; Van to Store and cancelled stand apart. */
+    function tally(t, rows) {
+        t.orders = rows; t.released = 0; t.notReleased = 0; t.s2v = 0; t.s2vRel = 0; t.v2s = 0; t.cancelled = 0;
         rows.forEach(function (r) {
-            r.__o = orderOf(r); r.__rel = isReleased(r); r.__can = isCancelled(r); r.__s2v = S2V.test(String(pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '').trim());
-            if (r.__can) t.cancelled++; else if (r.__s2v) t.s2v++; else if (r.__rel) t.released++; else t.notReleased++;
+            if (r.__can) { t.cancelled++; return; }
+            if (r.__v2s) { t.v2s++; return; }
+            if (r.__s2v) { t.s2v++; if (r.__rel) t.s2vRel++; }
+            if (r.__rel) t.released++; else t.notReleased++;
         });
         t.count = rows.length;
     }
+    function decorate(t, rows) { rows.forEach(flag); tally(t, rows); }
     /** n at a time; a failing item never stops the others. */
     function pool(list, n, fn, stop) {
         var i = 0;
@@ -214,7 +239,7 @@
             note(list.length + ' trip(s) of ' + dayName(date) + ' read in ' + dur(Date.now() - t0), 'success');
             if (!DB.on()) return;
             DB.serial(function () {
-                var trips = list.map(function (t) { return { pod: pod, trip_date: date, trip_id: t.trip_id, lorry: t.lorry, loading_bay: t.bay, priority: t.priority, orders: String(t.count), released: String(t.released), not_released: String(t.notReleased), s2v: String(t.s2v), cancelled: String(t.cancelled), read_at: at }; });
+                var trips = list.map(function (t) { return tripRow(pod, date, t, at); });
                 var ords = [];
                 list.forEach(function (t) { t.orders.forEach(function (r) { ords.push(orderRow(pod, date, t.trip_id, r, at)); }); });
                 return DB.put('w2_pr_trips', { pod: pod, trip_date: date }, trips).then(function () { return DB.put('w2_pr_trip_orders', { pod: pod, trip_date: date }, ords); });
@@ -225,17 +250,21 @@
             note('Trips not read: ' + st.error, 'error');
         });
     }
+    function tripRow(pod, date, t, at) {
+        return { pod: pod, trip_date: date, trip_id: t.trip_id, lorry: t.lorry, loading_bay: t.bay, priority: t.priority, orders: String(t.count), released: String(t.released), not_released: String(t.notReleased),
+            s2v: String(t.s2v), s2v_released: String(t.s2vRel || 0), v2s: String(t.v2s || 0), cancelled: String(t.cancelled), read_at: at };
+    }
     function orderRow(pod, date, tripId, r, at) {
         return { pod: pod, trip_date: date, trip_id: String(tripId), order_number: r.__o, account_name: pick(r, ['ACCOUNT_NAME', 'account_name', 'CUSTOMER_NAME', 'customer_name']) || '',
             order_type: pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '', line_status: pick(r, ['LINE_STATUS', 'line_status', 'STATUS']) || '',
             lines: String(num(pick(r, ['order_lines', 'ORDER_LINES', 'line_count', 'LINE_COUNT', 'TOTAL_LINES']))), picker: pick(r, ['picker', 'PICKER', 'PICKER_NAME', 'picker_name']) || '',
-            released: r.__rel ? 'Y' : 'N', cancelled: r.__can ? 'Y' : 'N', s2v: r.__s2v ? 'Y' : 'N', read_at: at, raw_json: JSON.stringify(r).slice(0, 8000) };
+            released: r.__rel ? 'Y' : 'N', cancelled: r.__can ? 'Y' : 'N', s2v: r.__s2v ? 'Y' : 'N', v2s: r.__v2s ? 'Y' : 'N', read_at: at, raw_json: JSON.stringify(r).slice(0, 8000) };
     }
     /** The sales orders of trips (no cancelled lines, no Store to Van / Van to Store — those have no Fusion shipment). */
     function salesOrders(trips) {
         var out = [], seen = {};
         trips.forEach(function (t) { t.orders.forEach(function (r) {
-            if (r.__can || r.__s2v || !r.__o || seen[r.__o]) return; seen[r.__o] = 1;
+            if (r.__can || r.__s2v || r.__v2s || !r.__o || seen[r.__o]) return; seen[r.__o] = 1;
             out.push({ order: r.__o, trip_id: t.trip_id, trip_date: st.date, lorry: t.lorry, customer: pick(r, ['ACCOUNT_NAME', 'account_name', 'CUSTOMER_NAME', 'customer_name']) || '',
                 account: pick(r, ['ACCOUNT_NUMBER', 'account_number', 'CUSTOMER_NUMBER', 'customer_number']) || '', order_type: pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '',
                 header_id: pick(r, ['HEADER_ID', 'header_id', 'SOURCE_ORDER_ID', 'source_order_id']) || '', order_date: pick(r, ['ORDER_DATE', 'order_date']) || '' });
@@ -291,10 +320,15 @@
             var byTrip = {}; r[1].forEach(function (o) { (byTrip[o.trip_id] = byTrip[o.trip_id] || []).push(o); });
             if (r[0].length) {
                 st.trips = r[0].map(function (t) {
-                    var rows = (byTrip[t.trip_id] || []).map(function (o) { var raw = {}; try { raw = JSON.parse(o.raw_json || '{}'); } catch (e) { raw = {}; } raw.__o = o.order_number; raw.__rel = o.released === 'Y'; raw.__can = o.cancelled === 'Y'; raw.__s2v = o.s2v === 'Y'; return raw; });
+                    // the flags are worked out again from the row as read (copies kept before Store to Van was released here counted every S2V as released)
+                    var rows = (byTrip[t.trip_id] || []).map(function (o) {
+                        var raw = null; try { raw = JSON.parse(o.raw_json || ''); } catch (e) { raw = null; }
+                        if (raw && typeof raw === 'object' && !Array.isArray(raw)) { if (!orderOf(raw)) raw.ORDER_NUMBER = o.order_number; flag(raw); raw.__o = o.order_number || raw.__o; return raw; }
+                        raw = flag({ ORDER_NUMBER: o.order_number, ACCOUNT_NAME: o.account_name, ORDER_TYPE: o.order_type, LINE_STATUS: o.line_status });   // the copy was cut: the kept flags
+                        raw.__rel = !raw.__v2s && o.released === 'Y'; return raw;
+                    });
                     var x = { trip_id: t.trip_id, lorry: t.lorry || '', bay: t.loading_bay || '', priority: t.priority || '', read_at: t.read_at };
-                    x.orders = rows; x.released = 0; x.notReleased = 0; x.s2v = 0; x.cancelled = 0;
-                    rows.forEach(function (o) { if (o.__can) x.cancelled++; else if (o.__s2v) x.s2v++; else if (o.__rel) x.released++; else x.notReleased++; });
+                    tally(x, rows);
                     x.count = rows.length || num(t.orders);
                     return x;
                 });
@@ -347,6 +381,34 @@
             .then(function (r) { steps.push(items(r).length || (r && r.count) || 0); return { ok: true, msg: 'wave released · ' + steps[0] + ' line(s) · ' + steps[1] + ' pick(s) · ' + steps[2] + ' lot row(s)' }; });
     }
 
+    /** Store to Van: the call of Trip Details › Allocate Lots for S2V (wms/app.js processS2VOrders) — one order per call. */
+    function callS2V(pod, trx) {
+        return post(WM + '/trip/fetchlotdetails', { p_trx_number: trx, p_instance_name: pod }, 180000).then(function (r) {
+            if (!r || typeof r !== 'object') return { ok: true, msg: 'lots allocated' };
+            if (r.success === true || r.success === 'true') { var n = num(r.recordCount != null ? r.recordCount : r.recordcount); return { ok: true, msg: 'lots allocated · ' + n + ' record(s)' + (n ? '' : ' — nothing allocated yet (stock?)') }; }
+            return { ok: false, msg: 'allocate lots: ' + String(r.message || r.error || JSON.stringify(r).slice(0, 200)) };
+        });
+    }
+    /** n orders at a time like pool(), but never two Store to Van allocations at once, and 0.5 s between two of them (like the
+     *  Allocate Lots dialog) — a slot that finds only Store to Van orders left while one is running waits for it. */
+    function poolRun(list, n, fn, stop) {
+        var queue = list.slice(), s2vBusy = false, waiters = [];
+        var wake = function () { var w = waiters; waiters = []; w.forEach(function (f) { f(); }); };
+        var take = function () { for (var i = 0; i < queue.length; i++) if (!queue[i].s2v || !s2vBusy) return queue.splice(i, 1)[0]; return null; };
+        var lane = function () {
+            if (!queue.length || (stop && stop())) { wake(); return Promise.resolve(); }
+            var o = take();
+            if (!o) return new Promise(function (r) { waiters.push(r); }).then(lane);
+            if (o.s2v) s2vBusy = true;
+            return Promise.resolve().then(function () { return fn(o); }).catch(function (e) { console.warn('[Pick Release] call failed:', e && e.message || e); }).then(function () {
+                if (!o.s2v) { wake(); return; }
+                return new Promise(function (r) { setTimeout(r, 500); }).then(function () { s2vBusy = false; wake(); });
+            }).then(lane);
+        };
+        var w = []; for (var k = 0; k < Math.min(n, list.length); k++) w.push(lane());
+        return Promise.all(w);
+    }
+
     function start() {
         if (R.run) { note('A run is already going. Stop it first.', 'warning'); return; }
         var trips = st.trips.filter(function (t) { return st.selected[t.trip_id]; });
@@ -354,19 +416,22 @@
         var list = [];
         trips.forEach(function (t) { t.orders.forEach(function (r) {
             if (r.__can) return;
-            if (SET.scope === 'notreleased' && r.__rel && !r.__s2v) return;
-            list.push({ trip_id: t.trip_id, order: r.__o, row: r, s2v: r.__s2v, account: pick(r, ['ACCOUNT_NAME', 'account_name', 'CUSTOMER_NAME', 'customer_name']) || '', type: pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '',
+            if (SET.scope === 'notreleased' && r.__rel) return;
+            list.push({ trip_id: t.trip_id, order: r.__o, row: r, s2v: r.__s2v, v2s: r.__v2s, kind: r.__s2v ? 'S2V' : r.__v2s ? 'V2S' : 'SO', trx: r.__s2v ? (trxOf(r) || r.__o) : '',
+                account: pick(r, ['ACCOUNT_NAME', 'account_name', 'CUSTOMER_NAME', 'customer_name']) || '', type: pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '',
                 lines: num(pick(r, ['order_lines', 'ORDER_LINES', 'line_count', 'LINE_COUNT', 'TOTAL_LINES'])), relBefore: r.__rel, result: '', msg: '', tries: 0, iter: 0, lastTs: '', ms: 0, relAfter: '' });
         }); });
-        var toRun = list.filter(function (o) { return !o.s2v; });
+        var toRun = list.filter(function (o) { return !o.v2s; }), nS2V = toRun.filter(function (o) { return o.s2v; }).length, nSO = toRun.length - nS2V;
         if (!toRun.length) { note(SET.scope === 'notreleased' ? 'Every order of the ticked trips is released already — choose "Every order" to release them again.' : 'No order to release on the ticked trips.', 'warning'); return; }
         var pause = SET.pause >= 2 && SET.pause <= 3600 ? SET.pause : 60;      // seconds (the select's values; a test may add its own)
-        var what = toRun.length + ' order(s) on ' + trips.length + ' trip(s) of ' + dayName(st.date) + ' (' + st.pod + '), ' + (SET.mode === 'lots' ? 'with lots (warehouse ' + SET.wh + ')' : 'no lots') + ', ' + SET.par + ' order(s) at a time, ' +
-            SET.iter + ' iteration(s)' + (SET.iter > 1 ? ' with ' + pauseLabel(pause) + ' between them (' + (SET.later === 'all' ? 'every order again' : 'orders still not released + failed') + ')' : '') + (list.length > toRun.length ? '; ' + (list.length - toRun.length) + ' Store to Van order(s) skipped' : '') + '.';
+        var what = toRun.length + ' order(s) on ' + trips.length + ' trip(s) of ' + dayName(st.date) + ' (' + st.pod + '): ' +
+            (nSO ? nSO + ' sales order(s) ' + (SET.mode === 'lots' ? 'with lots (warehouse ' + SET.wh + ')' : 'no lots') : '') + (nSO && nS2V ? ' and ' : '') +
+            (nS2V ? nS2V + ' Store to Van order(s) — lots allocated like Trip Details › Allocate Lots for S2V, one at a time' : '') + '; ' + SET.par + ' order(s) at a time, ' +
+            SET.iter + ' iteration(s)' + (SET.iter > 1 ? ' with ' + pauseLabel(pause) + ' between them (' + (SET.later === 'all' ? 'every order again' : 'orders still not released + failed') + ')' : '') + (list.length > toRun.length ? '; ' + (list.length - toRun.length) + ' Van to Store order(s) skipped' : '') + '.';
         if (!confirm('Pick release ' + what + '\n\nThe run goes on in the background — you may open any other page. Start?')) return;
         var run = R.run = { id: 'PR' + Date.now().toString(36).toUpperCase(), pod: st.pod, date: st.date, trips: trips.map(function (t) { return t.trip_id; }), orders: list, mode: SET.mode, wh: SET.wh, par: SET.par, iters: SET.iter, iter: 0, pause: pause,
             scope: SET.scope, later: SET.later, status: 'RUNNING', started: Date.now(), ended: 0, nextAt: 0, stopping: false, skipWait: null, log: [], n: 0, done: 0, total: toRun.length, phase: '' };
-        list.forEach(function (o) { if (o.s2v) { o.result = 'SKIPPED'; o.msg = 'Store to Van / Van to Store: the WMS allocates lots for these (Store Transactions)'; } else o.result = 'PENDING'; });
+        list.forEach(function (o) { if (o.v2s) { o.result = 'SKIPPED'; o.msg = V2S_MSG; } else o.result = 'PENDING'; });
         say(run, 'dim', 'Run ' + run.id + ': ' + what);
         st.view = null; st.tab = 'orders';
         saveRun(run);
@@ -376,10 +441,11 @@
         chain.then(function () { finish(run, run.stopping ? 'STOPPED' : 'DONE'); }, function (e) { say(run, 'err', 'The run stopped: ' + (e && e.message || e)); finish(run, 'STOPPED'); });
         tick();
     }
+    var V2S_MSG = 'Van to Store: nothing to pick release (Trip Details has no release for it either)';
     function pauseLabel(s) { var p = PAUSES.filter(function (x) { return x[0] === s; })[0]; return p ? p[1] : s + ' s'; }
     function targets(run, iter) {
         return run.orders.filter(function (o) {
-            if (o.s2v) return false;
+            if (o.v2s) return false;
             if (iter === 1 || run.later === 'all') return true;
             return o.result === 'FAILED' || o.relAfter !== 'Y';            // still not released, or the last try failed
         });
@@ -392,15 +458,16 @@
         return wait.then(function () {
             if (run.stopping) return;
             run.iter = iter; run.status = 'RUNNING'; run.done = 0; run.total = list.length; run.phase = 'releasing';
-            say(run, 'dim', 'Iteration ' + iter + ' of ' + run.iters + ': ' + list.length + ' order(s)');
+            var ns = list.filter(function (o) { return o.s2v; }).length;
+            say(run, 'dim', 'Iteration ' + iter + ' of ' + run.iters + ': ' + list.length + ' order(s)' + (ns ? ' (' + ns + ' Store to Van — allocate lots, one at a time)' : ''));
             list.forEach(function (o) { o.result = 'RUNNING'; o.msg = ''; });
             saveRun(run); paint();
-            return pool(list, run.par, function (o) {
+            return poolRun(list, run.par, function (o) {
                 var s0 = Date.now();
-                return (run.mode === 'lots' ? callWithLots(run.pod, o.trip_id, o.order, run.wh) : callNoLots(run.pod, o.trip_id, o.order)).catch(function (e) { return { ok: false, msg: String(e && e.message || e) }; }).then(function (res) {
+                return (o.s2v ? callS2V(run.pod, o.trx || o.order) : run.mode === 'lots' ? callWithLots(run.pod, o.trip_id, o.order, run.wh) : callNoLots(run.pod, o.trip_id, o.order)).catch(function (e) { return { ok: false, msg: String(e && e.message || e) }; }).then(function (res) {
                     o.result = res.ok ? 'OK' : 'FAILED'; o.msg = String(res.msg || '').slice(0, 400); o.tries++; o.iter = iter; o.lastTs = ts(); o.ms = Date.now() - s0;
                     run.done++; run.hb = Date.now();
-                    say(run, res.ok ? 'ok' : 'err', o.trip_id + ' · ' + o.order + ': ' + o.msg);
+                    say(run, res.ok ? 'ok' : 'err', o.trip_id + ' · ' + o.order + (o.s2v ? ' (Store to Van)' : '') + ': ' + o.msg);
                     if (run.done % 5 === 0) saveRun(run);
                     paint();
                 });
@@ -429,16 +496,16 @@
         var at = ts(), rel = 0;
         return pool(run.trips, 4, function (tripId) {
             return ordersOfTrip(run.pod, tripId).then(function (rows) {
-                var byO = {}; rows.forEach(function (r) { byO[orderOf(r)] = r; });
-                run.orders.forEach(function (o) { if (o.trip_id !== tripId || o.s2v) return; var r = byO[o.order]; if (r) { o.relAfter = isReleased(r) ? 'Y' : 'N'; o.row = r; } });
+                var byO = {}; rows.forEach(function (r) { flag(r); byO[r.__o] = r; });
+                run.orders.forEach(function (o) { if (o.trip_id !== tripId || o.v2s) return; var r = byO[o.order]; if (r) { o.relAfter = r.__rel ? 'Y' : 'N'; o.row = r; } });
                 var t = st.trips.filter(function (x) { return x.trip_id === tripId; })[0];
                 if (t && st.pod === run.pod && st.date === run.date) { decorate(t, rows); t.read_at = at; }
                 if (DB.on() && st.pod === run.pod && st.date === run.date) DB.serial(function () { return DB.put('w2_pr_trip_orders', { pod: run.pod, trip_date: run.date, trip_id: tripId }, rows.map(function (r) { return orderRow(run.pod, run.date, tripId, r, at); })).then(function () {
-                    return t ? DB.put('w2_pr_trips', { pod: run.pod, trip_date: run.date, trip_id: tripId }, [{ pod: run.pod, trip_date: run.date, trip_id: tripId, lorry: t.lorry, loading_bay: t.bay, priority: t.priority, orders: String(t.count), released: String(t.released), not_released: String(t.notReleased), s2v: String(t.s2v), cancelled: String(t.cancelled), read_at: at }]) : null; }); });
+                    return t ? DB.put('w2_pr_trips', { pod: run.pod, trip_date: run.date, trip_id: tripId }, [tripRow(run.pod, run.date, t, at)]) : null; }); });
             }, function (e) { say(run, 'warn', 'Trip ' + tripId + ' not read back: ' + (e && e.message || e)); });
         }).then(function () {
             run.orders.forEach(function (o) { if (o.relAfter === 'Y') rel++; });
-            var left = run.orders.filter(function (o) { return !o.s2v && o.relAfter !== 'Y'; }).length;
+            var left = run.orders.filter(function (o) { return !o.v2s && o.relAfter !== 'Y'; }).length;
             say(run, left ? 'warn' : 'ok', 'Iteration ' + iter + ' done: ' + rel + ' released, ' + left + ' still not released' + (counts(run).failed ? ', ' + counts(run).failed + ' failed call(s)' : ''));
             run.phase = '';
         });
@@ -451,7 +518,9 @@
     function finish(run, status) {
         run.status = status; run.ended = Date.now(); run.phase = ''; run.nextAt = 0;
         var c = counts(run);
-        var msg = 'Pick release ' + (status === 'DONE' ? 'done' : 'stopped') + ': ' + run.iter + ' of ' + run.iters + ' iteration(s), ' + c.released + ' of ' + run.orders.filter(function (o) { return !o.s2v; }).length + ' order(s) released, ' + c.failed + ' failed in ' + dur(run.ended - run.started);
+        var s2vAll = run.orders.filter(function (o) { return o.s2v; }), s2vRel = s2vAll.filter(function (o) { return o.relAfter === 'Y'; }).length;
+        var msg = 'Pick release ' + (status === 'DONE' ? 'done' : 'stopped') + ': ' + run.iter + ' of ' + run.iters + ' iteration(s), ' + c.released + ' of ' + run.orders.filter(function (o) { return !o.v2s; }).length + ' order(s) released' +
+            (s2vAll.length ? ' (Store to Van with lots: ' + s2vRel + ' of ' + s2vAll.length + ')' : '') + ', ' + c.failed + ' failed in ' + dur(run.ended - run.started);
         run.message = msg;
         say(run, c.failed || status !== 'DONE' ? 'warn' : 'ok', msg);
         saveRun(run);
@@ -468,7 +537,7 @@
     }
     function runRow(run) {
         var c = counts(run);
-        return { run_id: run.id, pod: run.pod, trip_date: run.date, trips: run.trips.join(','), trip_count: String(run.trips.length), orders_total: String(run.orders.filter(function (o) { return !o.s2v; }).length), scope: run.scope, later: run.later,
+        return { run_id: run.id, pod: run.pod, trip_date: run.date, trips: run.trips.join(','), trip_count: String(run.trips.length), orders_total: String(run.orders.filter(function (o) { return !o.v2s; }).length), scope: run.scope, later: run.later,
             mode: run.mode, warehouse: run.wh, parallel: String(run.par), iterations: String(run.iters), iteration: String(run.iter), pause_s: String(run.pause), status: run.status, ok_count: String(c.ok), failed_count: String(c.failed),
             skipped_count: String(c.skipped), released_count: String(c.released), started_at: ts(run.started), ended_at: run.ended ? ts(run.ended) : '', hb: ts(), next_at: run.nextAt ? ts(run.nextAt) : '', pc: pcName(), by_user: user(), message: run.message || '' };
     }
@@ -478,7 +547,7 @@
         if (i >= 0) st.runs[i] = row; else st.runs.unshift(row);         // the Runs tab follows the live run (also without DuckDB, for this session)
         if (!DB.on()) return;
         DB.serial(function () {
-            var rows = run.orders.map(function (o) { return { run_id: run.id, pod: run.pod, trip_date: run.date, trip_id: o.trip_id, order_number: o.order, account_name: o.account, order_type: o.type, lines: String(o.lines), released_before: o.relBefore ? 'Y' : 'N',
+            var rows = run.orders.map(function (o) { return { run_id: run.id, pod: run.pod, trip_date: run.date, trip_id: o.trip_id, order_number: o.order, account_name: o.account, order_type: o.type, kind: o.kind || '', lines: String(o.lines), released_before: o.relBefore ? 'Y' : 'N',
                 result: o.result, message: o.msg, tries: String(o.tries), iteration: String(o.iter), last_ts: o.lastTs, ms: String(o.ms), released_after: o.relAfter }; });
             var log = run.log.map(function (l) { return { run_id: run.id, iteration: String(l.iter), n: String(l.n), ts: l.ts, level: l.level, text: l.text }; });
             return DB.put('w2_pr_runs', { run_id: run.id }, [row]).then(function () { return DB.put('w2_pr_run_orders', { run_id: run.id }, rows); }).then(function () { return DB.put('w2_pr_log', { run_id: run.id }, log); });
@@ -523,7 +592,7 @@
             '<label>Pause between iterations <select id="pr-pause">' + PAUSES.map(function (p) { return '<option value="' + p[0] + '">' + p[1] + '</option>'; }).join('') + '</select></label>' +
             '<label>Later iterations <select id="pr-later"><option value="left">Orders still not released + failed</option><option value="all">Every order again</option></select></label>' +
             '<span class="grow"></span><button class="pr-btn primary big" id="pr-go"><i class="fas fa-play"></i> Pick release <span id="pr-gon">0</span> order(s)</button></div>' +
-            '<div class="pr-hint"><b>Orders at a time</b> = how many orders are sent to Fusion at once (1 = one after another, 2 = two side by side). <b>Iterations</b>: iteration 1 releases the chosen orders (order lines → pick wave → open picks → lots, per order); the trips are then read again (released or not, per order), the run waits the pause and iteration 2 releases what is left, and so on. Store to Van / Van to Store orders are skipped — the WMS allocates lots for them. The run goes on in the background: a chip at the bottom right follows it on every page.</div></div>' +
+            '<div class="pr-hint"><b>Orders at a time</b> = how many orders are sent to Fusion at once (1 = one after another, 2 = two side by side). <b>Iterations</b>: iteration 1 releases the chosen orders (order lines → pick wave → open picks → lots, per order); the trips are then read again (released or not, per order), the run waits the pause and iteration 2 releases what is left, and so on. <b>Store to Van</b> orders are released the way Trip Details › <i>Allocate Lots for S2V</i> does it (lots allocated for the transaction, one order at a time, sales orders go on beside them); Van to Store orders are skipped. The run goes on in the background: a chip at the bottom right follows it on every page.</div></div>' +
             '<div class="pr-card pr-status" id="pr-status"></div>' +
             '<div class="pr-card"><div class="pr-tabs"><button data-t="orders" class="on">Orders</button><button data-t="log">Run log</button><button data-t="runs">Runs of the day</button>' +
             '<span class="grow"></span><span class="pr-grep-box"><i class="fas fa-search"></i><input id="pr-grep" placeholder="Filter the rows shown — any column"><button id="pr-grep-x" title="Clear">✕</button><span id="pr-grep-n"></span></span>' +
@@ -580,7 +649,7 @@
         if (!st.trips.length) { box.innerHTML = '<div class="pr-empty">' + (st.loading ? 'Reading…' : 'No trips loaded for ' + esc(dayName(st.date) || ddmmyyyy(st.date)) + ' — press <b>Load trips</b>.') + '</div>'; root().querySelector('#pr-tcount').textContent = ''; return; }
         var last = {}; st.runs.forEach(function (x) { String(x.trips || '').split(',').forEach(function (t) { if (!last[t]) last[t] = x; }); });
         box.innerHTML = st.trips.map(function (t) {
-            var on = !!st.selected[t.trip_id], live = t.count - t.cancelled, pct = live ? Math.round(100 * t.released / live) : 0, lr = last[t.trip_id];
+            var on = !!st.selected[t.trip_id], live = t.count - t.cancelled - (t.v2s || 0), pct = live ? Math.round(100 * t.released / live) : 0, lr = last[t.trip_id];
             var prio = String(t.priority || '').toLowerCase();
             var so = salesOrders([t]), sdN = so.filter(function (o) { return st.asd[o.order] && st.asd[o.order].d; }).length;
             return '<div class="pr-trip' + (on ? ' on' : '') + (t.notReleased ? '' : ' done') + '" data-trip="' + esc(t.trip_id) + '">' +
@@ -589,7 +658,8 @@
                 (t.error ? '<span class="pr-pill bad" title="' + esc(t.error) + '">not read</span>' : '') + '</div>' +
                 '<div class="pr-trip-lorry"><i class="fas fa-truck"></i> ' + esc(t.lorry || '—') + '</div>' +
                 '<div class="pr-trip-n"><span><b>' + live + '</b> order' + (live === 1 ? '' : 's') + '</span><span class="' + (t.notReleased ? 'warn' : 'good') + '"><b>' + t.released + '</b> released</span>' +
-                (t.notReleased ? '<span class="warn"><b>' + t.notReleased + '</b> not released</span>' : '') + (t.s2v ? '<span class="muted" title="Store to Van / Van to Store — the WMS allocates lots for these">' + t.s2v + ' S2V</span>' : '') + (t.cancelled ? '<span class="muted">' + t.cancelled + ' cancelled</span>' : '') + '</div>' +
+                (t.notReleased ? '<span class="warn"><b>' + t.notReleased + '</b> not released</span>' : '') + (t.s2v ? '<span class="pr-s2v' + (t.s2vRel === t.s2v ? ' all' : '') + '" title="Store to Van orders (counted in the orders and released above): released here by allocating lots, like Trip Details › Allocate Lots for S2V — ' + (t.s2vRel || 0) + ' of ' + t.s2v + ' have lots"><i class="fas fa-boxes"></i> ' + t.s2v + ' S2V · ' + (t.s2vRel || 0) + ' with lots</span>' : '') +
+                (t.v2s ? '<span class="muted" title="Van to Store — nothing to pick release">' + t.v2s + ' V2S</span>' : '') + (t.cancelled ? '<span class="muted">' + t.cancelled + ' cancelled</span>' : '') + '</div>' +
                 (so.length && (st.asdAt || sdN) ? '<div class="pr-trip-sd' + (sdN === so.length ? ' all' : '') + '" title="Sales orders of this trip with an actual ship date (WMS_ACTUAL_SHIPDATE)"><i class="fas fa-truck-fast"></i> ship date <b>' + sdN + '</b> / ' + so.length + '</div>' : '') +
                 '<div class="pr-bar"><b style="width:' + pct + '%"></b></div>' +
                 '<div class="pr-trip-foot">' + (lr ? '<span title="Last run ' + esc(lr.run_id) + ' · ' + esc(lr.status) + '">last run ' + esc(hm(lr.started_at)) + ' · ' + esc(lr.status.toLowerCase()) + ' · ' + esc(lr.iteration) + '/' + esc(lr.iterations) + '</span>' : '<span class="muted">no run today</span>') +
@@ -603,7 +673,7 @@
     function paintCount() {
         var r = root(); if (!r || !r.querySelector('.pr')) return;
         var n = 0;
-        st.trips.filter(function (t) { return st.selected[t.trip_id]; }).forEach(function (t) { t.orders.forEach(function (o) { if (o.__can || o.__s2v) return; if (SET.scope === 'notreleased' && o.__rel) return; n++; }); });
+        st.trips.filter(function (t) { return st.selected[t.trip_id]; }).forEach(function (t) { t.orders.forEach(function (o) { if (o.__can || o.__v2s) return; if (SET.scope === 'notreleased' && o.__rel) return; n++; }); });
         r.querySelector('#pr-gon').textContent = n;
         var sdn = salesOrders(st.trips.filter(function (t) { return st.selected[t.trip_id]; })).length;
         r.querySelector('#pr-sdn').textContent = sdn; r.querySelector('#pr-sd').disabled = !sdn;
@@ -649,7 +719,7 @@
         if (st.view) return st.viewOrders;
         var out = [];
         st.trips.filter(function (t) { return st.selected[t.trip_id]; }).forEach(function (t) { t.orders.forEach(function (r) { if (r.__can) return; out.push({ trip_id: t.trip_id, order_number: r.__o, account_name: pick(r, ['ACCOUNT_NAME', 'account_name', 'CUSTOMER_NAME', 'customer_name']) || '', order_type: pick(r, ['ORDER_TYPE', 'order_type', 'ORDER_TYPE_CODE']) || '',
-            lines: num(pick(r, ['order_lines', 'ORDER_LINES', 'line_count', 'LINE_COUNT', 'TOTAL_LINES'])), released_before: r.__rel ? 'Y' : 'N', result: r.__s2v ? 'SKIPPED' : '', message: r.__s2v ? 'Store to Van / Van to Store — the WMS allocates lots' : '', tries: '', iteration: '', last_ts: '', ms: '', released_after: '', __row: r }); }); });
+            lines: num(pick(r, ['order_lines', 'ORDER_LINES', 'line_count', 'LINE_COUNT', 'TOTAL_LINES'])), released_before: r.__rel ? 'Y' : 'N', result: r.__v2s ? 'SKIPPED' : '', message: r.__v2s ? V2S_MSG : r.__s2v ? 'Store to Van — lots allocated (Allocate Lots for S2V)' + (r.__rel ? ': has lots' : '') : '', tries: '', iteration: '', last_ts: '', ms: '', released_after: '', __row: r }); }); });
         return out;
     }
     function pill(result) {
@@ -728,7 +798,7 @@
             shell(); paint();
             DB.probe().then(function (ok) { paint(); if (ok && !st.trips.length && !st.loading) loadDb(); });
         },
-        load: load, start: start, stop: stop, state: st, shipDate: shipDate, loadAsd: loadAsd, run: function () { return R.run; }, settings: function () { return SET; }, isReleased: isReleased, DB: DB
+        load: load, start: start, stop: stop, state: st, shipDate: shipDate, loadAsd: loadAsd, run: function () { return R.run; }, settings: function () { return SET; }, isReleased: isReleased, isS2V: isS2V, isV2S: isV2S, DB: DB
     };
     // the toolbar's trip date moves this page too (not during a run; the page's own date controls still work)
     (function () { var reg = function () { if (window.wmsTripDate) window.wmsTripDate.on(function (d) { if (R.run || st.date === d) return; st.date = d; var inp = root() && root().querySelector('#pr-date'); if (inp) { inp.value = d; reset(); } }); }; if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', reg); else reg(); })();

@@ -38,6 +38,7 @@
 .pr-pill.hi { background: #fee2e2; color: var(--bad); } .pr-pill.lo { background: #dcfce7; color: var(--good); } .pr-pill.bad { background: #fee2e2; color: var(--bad); }
 .pr-trip-lorry { font-size: .8rem; color: var(--ink2); } .pr-trip-lorry i { color: var(--muted); margin-right: 4px; }
 .pr-trip-n { display: flex; gap: 10px; flex-wrap: wrap; font-size: .74rem; color: var(--ink2); } .pr-trip-n b { font-size: .9rem; }
+.pr-s2v { color: #7c3aed; font-weight: 600; white-space: nowrap; } .pr-s2v i { opacity: .75; margin-right: 2px; } .pr-s2v.all { color: var(--good); }
 .pr-bar { height: 5px; border-radius: 3px; background: #e2e8f0; overflow: hidden; } .pr-bar b { display: block; height: 100%; background: var(--accent); }
 .pr-trip-foot { display: flex; align-items: center; gap: 8px; font-size: .7rem; color: var(--muted); }
 .pr-trip-foot a { color: var(--accent); text-decoration: none; font-weight: 600; } .pr-trip-foot a:hover { text-decoration: underline; }
