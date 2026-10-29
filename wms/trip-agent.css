@@ -1,0 +1,87 @@
+/* Trip Management › Trips › "Auto agent" (wms/trip-agent.js) — the WMS 2.0 look, the Shipping Agent purple for agents. */
+.ta-wrap { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.ta-btn { display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px 0 12px; border: 0; border-radius: 10px; cursor: pointer; color: #fff;
+    background: linear-gradient(135deg, #7c3aed, #5b21b6); box-shadow: 0 2px 8px rgba(91, 33, 182, 0.28); transition: transform .15s ease, box-shadow .15s ease; }
+.ta-btn:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(91, 33, 182, 0.36); }
+.ta-btn[disabled] { opacity: .5; cursor: default; transform: none; box-shadow: none; }
+.ta-btn > i { font-size: 1.05rem; }
+.ta-txt { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.ta-txt b { font-size: .82rem; }
+.ta-sub { font-size: .68rem; opacity: .85; font-weight: 500; }
+.ta-cover { font-size: .72rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.ta-cover.full { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
+.ta-cover.part { background: #fff7ed; color: #b45309; border: 1px solid #fed7aa; }
+.ta-card { display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: .55rem; font-weight: 700; color: #5b21b6; background: #ede9fe; border-radius: 6px; padding: 1px 6px; }
+
+.ta-back { position: fixed; inset: 0; z-index: 10050; background: rgba(15, 23, 42, .5); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.ta-box { background: #fff; border-radius: 14px; width: 1000px; max-width: 100%; max-height: calc(100vh - 32px); display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 24px 64px rgba(15, 23, 42, .35); color: #0f172a; font-size: 13px; }
+.ta-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; color: #fff; background: linear-gradient(100deg, #0b2545, #13315c 60%, #1e3a8a); }
+.ta-ico { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, #7c3aed, #5b21b6); display: flex; align-items: center; justify-content: center; font-size: 1.1rem; }
+.ta-title { font-size: 15px; font-weight: 800; }
+.ta-subt { font-size: 12px; color: #c7d2fe; }
+.ta-x { border: 0; background: rgba(255, 255, 255, .12); color: #fff; width: 32px; height: 32px; border-radius: 8px; font-size: 20px; cursor: pointer; line-height: 1; }
+.ta-x:hover { background: rgba(255, 255, 255, .22); }
+.ta-grow { flex: 1; }
+.ta-body { padding: 14px 18px; overflow: auto; display: flex; flex-direction: column; gap: 14px; background: #f8fafc; }
+.ta-err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 8px; padding: 8px 12px; }
+.ta-group { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }
+.ta-ghead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid #f1f5f9; font-size: 12.5px; }
+.ta-pod { background: #1e3a8a; color: #fff; font-weight: 800; font-size: 11px; padding: 2px 9px; border-radius: 999px; letter-spacing: .3px; }
+.ta-dim { color: #64748b; font-size: 12px; font-style: normal; }
+.ta-amber { color: #b45309; }
+.ta-lnk { color: #1e3a8a; font-weight: 600; cursor: pointer; text-decoration: none; }
+.ta-lnk:hover { text-decoration: underline; }
+.ta-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px 14px; }
+.ta-mode { display: flex; gap: 10px; align-items: flex-start; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; cursor: pointer; background: #fff; }
+.ta-mode.on { border-color: #7c3aed; background: #faf5ff; }
+.ta-mode.off { opacity: .6; cursor: default; }
+.ta-mode > input { margin-top: 3px; accent-color: #7c3aed; }
+.ta-mode > span { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+.ta-mode b { font-size: 12.5px; color: #3b0764; }
+.ta-mode b i { color: #7c3aed; margin-right: 3px; }
+.ta-name, .ta-agent { width: 100%; box-sizing: border-box; height: 32px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; font-size: 12.5px; color: #0f172a; background: #fff; }
+.ta-name { font-weight: 700; color: #5b21b6; }
+.ta-name:disabled, .ta-agent:disabled { background: #f8fafc; color: #64748b; }
+.ta-made { margin: 12px 14px; padding: 9px 12px; border-radius: 8px; background: #ecfdf5; border: 1px solid #bbf7d0; color: #166534; }
+.ta-scroll { overflow: auto; max-height: 46vh; }
+.ta-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ta-tbl th { position: sticky; top: 0; background: #f1f5f9; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .3px; color: #475569; padding: 7px 10px; border-bottom: 1px solid #e2e8f0; white-space: nowrap; z-index: 1; }
+.ta-tbl td { padding: 6px 10px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; vertical-align: middle; }
+.ta-tbl td.num, .ta-tbl th.num { text-align: right; }
+.ta-tbl tr.good td { background: #f0fdf4; }
+.ta-tbl tr.bad td { background: #fef2f2; }
+.ta-tbl input[type=checkbox] { accent-color: #7c3aed; width: 15px; height: 15px; cursor: pointer; }
+.ta-on { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: #fff7ed; color: #b45309; border: 1px solid #fed7aa; }
+.ta-on.same { background: #ede9fe; color: #5b21b6; border-color: #ddd6fe; }
+.ta-res { font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.ta-res.ok { color: #15803d; }
+.ta-res.fail { color: #b91c1c; }
+.ta-res.run { color: #1e3a8a; }
+.ta-res.wait { color: #5b21b6; font-weight: 600; }
+.ta-res.skip { color: #94a3b8; font-weight: 600; }
+.ta-set { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0 14px; }
+.ta-set summary { cursor: pointer; padding: 10px 0; font-weight: 700; color: #334155; display: flex; gap: 8px; align-items: center; }
+.ta-set summary i { color: #7c3aed; }
+.ta-caps { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 10px; }
+.ta-cap { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; color: #475569; cursor: pointer; }
+.ta-cap.on { border-color: #c4b5fd; background: #faf5ff; color: #5b21b6; }
+.ta-cap input { accent-color: #7c3aed; }
+.ta-nums { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding-bottom: 12px; font-size: 12.5px; color: #334155; }
+.ta-nums input { width: 70px; height: 28px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 6px; margin: 0 4px; }
+.ta-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px; border-top: 1px solid #e2e8f0; background: #fff; }
+.ta-plan { font-size: 12.5px; color: #334155; flex: 1 1 360px; }
+.ta-plan > i { color: #7c3aed; margin-right: 4px; }
+.ta-b { height: 36px; border: 1px solid #5b21b6; background: linear-gradient(135deg, #7c3aed, #5b21b6); color: #fff; border-radius: 8px; padding: 0 16px; font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.ta-b:hover { filter: brightness(1.06); }
+.ta-b[disabled] { opacity: .5; cursor: default; filter: none; }
+.ta-b.light { background: #fff; color: #334155; border-color: #cbd5e1; }
+.ta-b.light:hover { background: #f1f5f9; }
+.ta-prog { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #1e3a8a; flex: 1; }
+.ta-pbar { display: inline-block; width: 220px; height: 7px; border-radius: 4px; background: #ede9fe; overflow: hidden; }
+.ta-pbar span { display: block; height: 100%; background: linear-gradient(90deg, #7c3aed, #5b21b6); transition: width .3s ease; }
+.ta-sum { font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ta-sum.good { color: #166534; }
+.ta-sum.warn { color: #b45309; }
+@media (max-width: 720px) { .ta-modes { grid-template-columns: 1fr; } .ta-wrap { margin-left: 0; } }
