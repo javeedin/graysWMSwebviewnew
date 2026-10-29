@@ -34,6 +34,7 @@ namespace FusionModel.Tests
         [Fact]
         public void A_slow_query_stops_at_its_limit_and_the_session_keeps_working()
         {
+            _e.Query("SELECT 1", 1); // open the session first: only the slow query is timed
             var sw = Stopwatch.StartNew();
             var ex = Assert.Throws<TimeoutException>(() => _e.Query(Slow, 1, TimeSpan.FromMilliseconds(300)));
             Assert.True(sw.ElapsedMilliseconds < 5000, "took " + sw.ElapsedMilliseconds + " ms");
