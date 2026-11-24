@@ -17,7 +17,26 @@
     'use strict';
     var H = window.AFH, AFS = {};
 
-    AFS.lit = function (s, max) { if (s == null || s === '') return 'NULL'; s = String(s); if (max && s.length > max) s = s.slice(0, max); return "'" + s.replace(/'/g, "''") + "'"; };
+    /** UTF-8 length — what an Oracle VARCHAR2(n) counts (byte semantics): é = 2 bytes, an em dash or € = 3, an emoji = 4. */
+    AFS.utf8Len = function (s) {
+        s = String(s == null ? '' : s); var n = 0;
+        for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); if (c < 0x80) n += 1; else if (c < 0x800) n += 2; else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) { n += 4; i++; } else n += 3; }
+        return n;
+    };
+    /** Cuts text to at most maxBytes UTF-8 bytes, never inside a character, ending with … when it was cut. */
+    AFS.fit = function (s, maxBytes) {
+        s = String(s == null ? '' : s);
+        if (!maxBytes || AFS.utf8Len(s) <= maxBytes) return s;
+        var room = Math.max(0, maxBytes - 3), n = 0, i = 0;
+        while (i < s.length) {
+            var c = s.charCodeAt(i), pair = c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length, b = c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+            if (n + b > room) break;
+            n += b; i += pair ? 2 : 1;
+        }
+        return s.slice(0, i) + '\u2026';
+    };
+    /** A SQL text literal; max = the column size in BYTES (VARCHAR2 counts bytes, so 1,000 characters with dashes or accents did not fit). */
+    AFS.lit = function (s, max) { if (s == null || s === '') return 'NULL'; s = AFS.fit(s, max); return "'" + s.replace(/'/g, "''") + "'"; };
     AFS.num = function (n) { return n == null || n === '' || isNaN(+n) ? 'NULL' : String(+n); };
     AFS.date = function (d) { if (!d) return 'NULL'; var s = d instanceof Date ? window.AFE.stamp(d) : String(d).replace('T', ' ').slice(0, 19); if (s.length === 16) s += ':00'; if (s.length === 10) s += ' 00:00:00'; return "TO_DATE('" + s + "', 'YYYY-MM-DD HH24:MI:SS')"; };
     AFS.now = function () { return AFS.date(new Date()); };
@@ -133,7 +152,8 @@
         /** Saves meta + definition; refuses when someone saved a newer version since `baseVersion` (unless force). */
         save: function (f, opts) {
             opts = opts || {};
-            var key = f.key, def = { nodes: f.nodes, edges: f.edges, settings: f.settings || {} }, user = H.user();
+            // the full description goes into the definition CLOB too — the DESCRIPTION column (1,000 bytes) keeps what fits, for the list
+            var key = f.key, def = { nodes: f.nodes, edges: f.edges, settings: f.settings || {}, description: f.description || '' }, user = H.user();
             return AFS.flows.meta(key).then(function (m) {
                 if (m && f.isNew && !opts.force) throw Object.assign(new Error('A flow with the key "' + key + '" already exists.'), { exists: true });
                 if (m && !f.isNew && f.version && m.version > f.version && !opts.force) throw Object.assign(new Error(m.changedBy + ' saved a newer version (' + m.version + ') on ' + m.changedOn + ' after you opened it.'), { conflict: m });

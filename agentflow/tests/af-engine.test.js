@@ -244,6 +244,25 @@ test('md2html: code fences, quotes, rules, task lists (formatted output)', () =>
     ok(u.indexOf('# still code') > 0 && u.indexOf('<h2') < 0, 'an unclosed fence runs to the end');
 });
 
+test('store: text literals fit the column in BYTES (ORA-12899 on a 1,000-character description with dashes)', () => {
+    const vm = require('vm'), fs = require('fs'), path = require('path');
+    const box = { window: { AFH: {}, AFE: AFE } };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../af-store.js'), 'utf8'), box);
+    const S = box.window.AFS;
+    eq(S.utf8Len('abc'), 3, 'ASCII = 1 byte');
+    eq(S.utf8Len('é—€😀'), 2 + 3 + 3 + 4, 'é 2, em dash 3, euro 3, emoji 4');
+    const desc = ('Checks the MRA tries — every 30 min · alerts Teams. ').repeat(30).slice(0, 1000);
+    ok(desc.length === 1000 && S.utf8Len(desc) > 1000, 'the case: 1,000 characters, ' + S.utf8Len(desc) + ' bytes');
+    const lit = S.lit(desc, 1000), inner = lit.slice(1, -1).replace(/''/g, "'");
+    ok(S.utf8Len(inner) <= 1000, 'literal fits 1,000 bytes: ' + S.utf8Len(inner));
+    ok(inner.endsWith('\u2026') && desc.indexOf(inner.slice(0, -1)) === 0, 'cut at a character boundary, … at the end');
+    const emo = S.fit('ab😀😀😀', 9);
+    ok(S.utf8Len(emo) <= 9 && !/[\ud800-\udbff]$/.test(emo.slice(0, -1)), 'never splits an emoji: ' + JSON.stringify(emo));
+    eq(S.lit('short — fine', 1000), "'short — fine'", 'short text unchanged');
+    eq(S.lit("O'Neil", 200), "'O''Neil'", 'quotes doubled');
+    eq(S.fit('x'.repeat(10), 4), 'x\u2026', 'tiny column: one char + …');
+});
+
 test('templates: every starter flow is valid, laid out left to right', () => {
     global.window = global;
     require('../af-templates.js');

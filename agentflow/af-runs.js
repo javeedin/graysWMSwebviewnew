@@ -27,7 +27,7 @@
     AFR.loadFlow = function (key) {
         return S.flows.get(key).then(function (m) {
             var f = E.normalize(m.def || {});
-            return { key: m.key, name: m.name, version: m.version, nodes: f.nodes, edges: f.edges, settings: (m.def || {}).settings || {}, sched: m.sched };
+            return { key: m.key, name: m.name, version: m.version, nodes: f.nodes, edges: f.edges, settings: (m.def || {}).settings || {}, sched: m.sched, description: typeof (m.def || {}).description === 'string' ? m.def.description : m.description };
         });
     };
 

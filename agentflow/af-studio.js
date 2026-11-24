@@ -124,7 +124,7 @@
             U.$('#tb').innerHTML = '<span class="muted"><i class="fas fa-circle-notch fa-spin"></i> Opening…</span>';
             return R.loadFlow(key).then(function (f) {
                 return S.flows.meta(key).then(function (m) {
-                    AF.setFlow({ key: f.key, name: f.name, description: m.description, folder: m.folder, tags: m.tags, version: f.version, isNew: false, nodes: f.nodes, edges: f.edges, settings: f.settings || {}, sched: m.sched, schedOn: m.schedOn, nextRun: m.nextRun });
+                    AF.setFlow({ key: f.key, name: f.name, description: f.description != null && f.description !== '' ? f.description : m.description, folder: m.folder, tags: m.tags, version: f.version, isNew: false, nodes: f.nodes, edges: f.edges, settings: f.settings || {}, sched: m.sched, schedOn: m.schedOn, nextRun: m.nextRun });
                     try { localStorage.setItem('af.last', key); } catch (e) { }
                     setTimeout(function () { cv.fit(1, 0.62); }, 30);
                     var d = AF.draftGet(key);
