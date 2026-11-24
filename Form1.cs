@@ -2357,6 +2357,11 @@ navPanel.Controls.Add(wmsDevButton);
                                     await HandleModelAction(wv, action, root, requestId);
                                     break;
 
+                                // Agent Flow (agentflow/index.html): one Claude call per AI node / Build with AI (kill switch, audited)
+                                case var afAction when IsAgentFlowAction(afAction):
+                                    await HandleAgentFlowAction(wv, action, root, requestId);
+                                    break;
+
                                 // Teach Me (teachme/index.html)
                                 case var tmAction when IsTeachAction(tmAction):
                                     await HandleTeachAction(wv, action, root, requestId);

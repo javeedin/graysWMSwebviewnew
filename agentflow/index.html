@@ -3,55 +3,70 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Agent Flow — Visual AI Orchestration</title>
+    <title>Agent Flow — build, schedule and watch AI agents</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: #f4f6fb; color: #0f172a; }
-        .topbar { background: #fff; border-bottom: 1px solid #e6eaf2; padding: 11px 20px; display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 50; }
-        .brand { font-size: 18px; font-weight: 800; display: flex; align-items: center; gap: 9px; }
-        .brand i { color: #7c3aed; }
-        .brand small { font-size: 10px; font-weight: 800; color: #6d28d9; background: #ede9fe; padding: 2px 8px; border-radius: 10px; }
-        .spacer { flex: 1; }
-        .btn { border: 1px solid #e2e8f0; background: #f8fafc; color: #334155; border-radius: 9px; padding: 8px 14px; font-size: 13px; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 7px; }
-        .btn:hover { background: #eef2f7; }
-        #agentflow { background: #fff; margin: 14px; border: 1px solid #e6eaf2; border-radius: 14px; min-height: 680px; }
-    </style>
+    <link rel="stylesheet" href="af.css">
+    <script src="../Home/access-guard.js" data-module="agentflow" data-title="Agent Flow"></script>
 </head>
 <body>
-    <div class="topbar">
-        <div class="brand"><i class="fas fa-diagram-project"></i> Agent Flow <small>AGENTIC</small> <small>v14.0.0</small></div>
-        <div class="spacer"></div>
-        <a class="btn" href="../Home/index.html"><i class="fas fa-house"></i> Home</a>
-    </div>
+    <header class="top">
+        <div class="brand"><span class="mark"><i class="fas fa-diagram-project"></i></span> Agent Flow <small>v14.0.0</small></div>
+        <nav class="tabs" id="tabs">
+            <button data-view="studio" class="on"><i class="fas fa-pen-ruler"></i> Studio</button>
+            <button data-view="monitor"><i class="fas fa-chart-line"></i> Monitor <span class="badge hidden" id="b-running"></span></button>
+            <button data-view="tasks"><i class="fas fa-user-check"></i> Needs you <span class="badge hidden" id="b-tasks"></span></button>
+            <button data-view="sched"><i class="fas fa-clock"></i> Schedules</button>
+            <button data-view="tpl"><i class="fas fa-shapes"></i> Templates</button>
+        </nav>
+        <div class="sp"></div>
+        <span class="chip" id="c-ai" title="Claude key and the AI switch"><span class="dot"></span> AI</span>
+        <span class="chip" id="c-sched" title="The scheduler"><span class="dot"></span> Scheduler</span>
+        <a class="home" href="../Home/index.html"><i class="fas fa-house"></i> Home</a>
+    </header>
 
-    <div id="agentflow"></div>
+    <!-- Studio -->
+    <section class="view" id="v-studio">
+        <aside class="flows">
+            <div class="flows-head">
+                <div class="row"><h3>Flows</h3>
+                    <button class="btn ai sm" id="f-ai" title="Describe a flow — Claude builds it"><i class="fas fa-wand-magic-sparkles"></i> Build with AI</button>
+                    <button class="btn pri sm" id="f-new" title="New flow"><i class="fas fa-plus"></i></button>
+                </div>
+                <div class="search"><i class="fas fa-magnifying-glass"></i><input id="f-q" placeholder="Search flows"></div>
+            </div>
+            <div class="flow-list" id="f-list"><div class="empty"><i class="fas fa-circle-notch fa-spin"></i> Loading…</div></div>
+        </aside>
+        <div class="work">
+            <div class="toolbar" id="tb"></div>
+            <div class="stage">
+                <aside class="palette">
+                    <div class="search"><i class="fas fa-magnifying-glass"></i><input id="p-q" placeholder="Find a node…"></div>
+                    <div class="pal-list" id="p-list"></div>
+                    <div class="pal-hint">Drag a node onto the canvas, or click it to add it after the selected node. Drag from an output dot to connect; drop on empty space to pick the next node.</div>
+                </aside>
+                <div class="canvas" id="cv"></div>
+                <aside class="inspector" id="ins"></aside>
+            </div>
+            <div class="console" id="con"></div>
+        </div>
+    </section>
 
-    <!-- ── WebView bridge (JS ↔ C#) ── -->
-    <script>
-        window.pendingRequests = window.pendingRequests || {};
-        function generateRequestId() { return 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8); }
-        function sendMessageToCSharp(message, callback) {
-            if (!(window.chrome && window.chrome.webview)) { if (callback) callback('WebView2 bridge not available (open inside the WMS app)', null); return; }
-            var requestId = generateRequestId();
-            message.requestId = requestId;
-            if (callback) window.pendingRequests[requestId] = callback;
-            window.chrome.webview.postMessage(message);
-        }
-        if (window.chrome && window.chrome.webview) {
-            window.chrome.webview.addEventListener('message', function (event) {
-                var r = event.data;
-                if (!r || !r.requestId) return;
-                var cb = window.pendingRequests[r.requestId];
-                if (!cb) return;
-                delete window.pendingRequests[r.requestId];
-                if (r.action === 'error') { cb(r.message || (r.data && r.data.message) || 'Unknown error', null); }
-                else if (r.action === 'restResponse') { if (r.success === false) cb('HTTP ' + r.statusCode, null); else cb(null, r.data); }
-                else cb(null, r);
-            });
-        }
-    </script>
-    <script src="flow.js"></script>
-    <script>AgentFlow.onShow();</script>
+    <section class="view hidden" id="v-monitor"><div class="page" id="mon"></div></section>
+    <section class="view hidden" id="v-tasks"><div class="page" id="tasks"></div></section>
+    <section class="view hidden" id="v-sched"><div class="page" id="sched"></div></section>
+    <section class="view hidden" id="v-tpl"><div class="page" id="tpl"></div></section>
+    <div class="toast-box" id="toasts"></div>
+
+    <script src="af-catalog.js"></script>
+    <script src="af-engine.js"></script>
+    <script src="af-host.js"></script>
+    <script src="af-store.js"></script>
+    <script src="af-runs.js"></script>
+    <script src="af-templates.js"></script>
+    <script src="af-ui.js"></script>
+    <script src="af-canvas.js"></script>
+    <script src="af-studio.js"></script>
+    <script src="af-ai.js"></script>
+    <script src="af-monitor.js"></script>
 </body>
 </html>
