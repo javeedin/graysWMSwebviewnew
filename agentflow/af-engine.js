@@ -279,6 +279,26 @@
         return list.sort(function (a, b) { return (N[a.to].y || 0) - (N[b.to].y || 0); });
     };
 
+    /** The order numbers of a value: a list of rows (the column given, else ORDER_NUMBER / ORDER / SOURCE_ORDER_NUMBER), one row,
+     *  a list of numbers, or text with numbers separated by commas / spaces / new lines. Unique, in the order given. */
+    AFE.mraOrders = function (v, column) {
+        var out = [], seen = {}, col = String(column || '').trim();
+        var pick = function (row) {
+            var keys = Object.keys(row), want = [col, 'ORDER_NUMBER', 'ORDER', 'ORDERNUMBER', 'SOURCE_ORDER_NUMBER', 'ORDER_NO'].filter(Boolean);
+            for (var i = 0; i < want.length; i++) { var k = keys.filter(function (x) { return x.toUpperCase().replace(/[\s-]/g, '_') === want[i].toUpperCase(); })[0]; if (k != null && row[k] != null && row[k] !== '') return row[k]; }
+            return null;
+        };
+        var add = function (x) {
+            if (x == null) return;
+            if (typeof x === 'object' && !Array.isArray(x)) { if (x.__cut) return; return add(pick(x)); }
+            String(x).split(/[\s,;]+/).forEach(function (s) { s = s.trim(); if (/^[A-Za-z0-9\-_/]{1,40}$/.test(s) && !seen[s]) { seen[s] = 1; out.push(s); } });
+        };
+        if (Array.isArray(v)) v.forEach(add); else add(v);
+        return out;
+    };
+    /** An address nobody answers: REPLACE-ME, example.com, <your-host>, your-… — what an AI writes when it does not know the endpoint. */
+    AFE.placeholderUrl = function (url) { var u = String(url || ''); return /replace[-_ ]?me|example\.(com|org)|your[-_]?(host|server|domain|api|endpoint)|<[^>]+>|\bTODO\b|placeholder|xxx\./i.test(u); };
+
     // ── layout (left → right) ───────────────────────────────────────────────
     AFE.layout = function (flow, opts) {
         opts = opts || {};
@@ -326,7 +346,7 @@
 
     // ── normalize (old flows, AI output) ────────────────────────────────────
     var ALIAS = { if: 'condition', ifelse: 'condition', branch: 'condition', llm: 'agent', ai: 'agent', claude: 'agent', sql: 'query', select: 'query', read: 'query', router: 'classify', route: 'classify', categorize: 'classify', foreach: 'loop', for_each: 'loop', each: 'loop',
-        approval: 'approve', form: 'input', ask: 'input', human: 'approve', subworkflow: 'subflow', workflow: 'subflow', js: 'code', javascript: 'code', py: 'python', teams: 'notify', alert: 'notify', mail: 'email', delay: 'wait', sleep: 'wait', check: 'guard', guardrail: 'guard',
+        mra_interface: 'mra', mrainterface: 'mra', mra_api: 'mra', approval: 'approve', form: 'input', ask: 'input', human: 'approve', subworkflow: 'subflow', workflow: 'subflow', js: 'code', javascript: 'code', py: 'python', teams: 'notify', alert: 'notify', mail: 'email', delay: 'wait', sleep: 'wait', check: 'guard', guardrail: 'guard',
         setvars: 'setvar', set: 'setvar', variables: 'setvar', filter: 'transform', map: 'transform', rest: 'http', api: 'http', fusion: 'fusionsql', fusion_sql: 'fusionsql', fusion_rest: 'fusionrest', finish: 'end', stop: 'end', sticky: 'note', comment: 'note', update: 'write', insert: 'write' };
     function mergeDef(def, cfg) { var out = Object.assign({}, def); Object.keys(cfg || {}).forEach(function (k) { if (cfg[k] !== undefined) out[k] = cfg[k]; }); return out; }
     AFE.normalize = function (def) {
@@ -354,8 +374,8 @@
             b = b == null || b === '' ? null : String(b);
             if (b != null && ids.indexOf(b) < 0) {
                 var low = b.toLowerCase();
-                if (/^(yes|true|then|y|ok|pass)$/.test(low)) b = ids.indexOf('true') >= 0 ? 'true' : ids.indexOf('pass') >= 0 ? 'pass' : ids.indexOf('approved') >= 0 ? 'approved' : null;
-                else if (/^(no|false|else|n|fail)$/.test(low)) b = ids.indexOf('false') >= 0 ? 'false' : ids.indexOf('fail') >= 0 ? 'fail' : ids.indexOf('rejected') >= 0 ? 'rejected' : null;
+                if (/^(yes|true|then|y|ok|pass|success|done)$/.test(low)) b = ids.indexOf('true') >= 0 ? 'true' : ids.indexOf('pass') >= 0 ? 'pass' : ids.indexOf('approved') >= 0 ? 'approved' : null;
+                else if (/^(no|false|else|n|fail|failed|failure|error)$/.test(low)) b = ids.indexOf('false') >= 0 ? 'false' : ids.indexOf('fail') >= 0 ? 'fail' : ids.indexOf('failed') >= 0 ? 'failed' : ids.indexOf('rejected') >= 0 ? 'rejected' : low === 'error' && ids.indexOf('error') >= 0 ? 'error' : null;
                 else if (/^(next|out|default|then)$/.test(low) && ids.indexOf('out') >= 0) b = 'out';
                 else if (/^approve/.test(low) && ids.indexOf('approved') >= 0) b = 'approved';
                 else if (/^reject/.test(low) && ids.indexOf('rejected') >= 0) b = 'rejected';
@@ -393,6 +413,10 @@
             });
             var ports = portsOf(n), outs = (flow.edges || []).filter(function (e) { return e.from === n.id; });
             if (n.type === 'loop' && !outs.some(function (e) { return e.branch === 'each'; })) add('error', n.id, '“' + n.title + '”: connect the "each" output to the steps to repeat.');
+            if (n.type === 'http' && AFE.placeholderUrl((n.config || {}).url) && /mra/i.test((n.config || {}).url + ' ' + n.title)) issues.push({ level: 'error', node: n.id, fix: 'mra', msg: '“' + n.title + '”: the address ' + AFE.preview((n.config || {}).url, 60) + ' is a placeholder — nothing real answers there, so no order reaches MRA. Replace it with the MRA interface node (the app\'s real MRA processor).' });
+            else if (n.type === 'http' && AFE.placeholderUrl((n.config || {}).url)) add('error', n.id, '“' + n.title + '”: the address ' + AFE.preview((n.config || {}).url, 60) + ' is a placeholder — nothing real answers there.' + (/mra/i.test((n.config || {}).url + ' ' + n.title) ? ' To send orders to MRA use the MRA interface node (Warehouse & MRA).' : ''));
+            else if (n.type === 'http' && /\bmra\b|\/mra\//i.test((n.config || {}).url || '')) add('warn', n.id, '“' + n.title + '”: MRA through HTTP — the MRA interface node runs the real processor (Fusion user kept in the app, never sent twice, every try logged).');
+            if (n.type === 'mra' && !String((n.config || {}).orders || '').trim()) add('error', n.id, '“' + n.title + '”: say which orders to send (e.g. {rows} or {ord.ORDER_NUMBER}).');
             if (n.type === 'parallel' && outs.filter(function (e) { return e.branch === 'branches'; }).length < 2) add('warn', n.id, '“' + n.title + '”: connect two or more nodes to "branches".');
             if (ports.length > 1 && n.type !== 'loop' && n.type !== 'parallel') {
                 var missing = ports.filter(function (p) { return p.id !== 'error' && !outs.some(function (e) { return e.branch === p.id; }); });
@@ -707,6 +731,27 @@
                     var ws = R(c.sql); if (!ws.trim()) throw new Error('The statement is empty.');
                     if (c.approve) await approval(n, 'Change data in APEX?', 'The flow wants to run this statement:\n\n' + ws, null, fs);
                     return { branch: 'out', out: set(await need('write', 'APEX SQL (write)')(ws)) };
+                }
+                case 'mra': {
+                    var orders = AFE.mraOrders(V(c.orders), c.column), mraMax = Math.max(1, Math.min(200, +c.maxOrders || 50));
+                    if (!orders.length) { emit({ type: 'log', node: n.id, level: 'warn', text: 'MRA: no order numbers in ' + (c.orders || '(empty)') + ' — nothing sent.' }); return { branch: 'out', out: set({ instance: '', total: 0, interfaced: 0, already: 0, notRequired: 0, failed: 0, notSent: 0, results: [], failedOrders: [], note: 'No orders to send.' }) }; }
+                    if (orders.length > mraMax) throw new Error(orders.length + ' orders — more than the safety limit of ' + mraMax + ' on this node. Raise the limit or send smaller lists.');
+                    var inst = c.instance === 'PROD' || c.instance === 'TEST' ? c.instance : (opts.pod === 'TEST' ? 'TEST' : 'PROD'), mraA = need('mra', 'The MRA interface'), tripTxt = R(c.tripId || '').trim();
+                    if (c.respectSwitch !== false && typeof A.mraSwitch === 'function') {
+                        var flag = await A.mraSwitch(inst);
+                        if (flag === 'N') throw new Error('The MRA interface is switched OFF for ' + inst + ' (WMS › MRA Interface) — nothing was sent.');
+                    }
+                    if (c.approve) await approval(n, 'Send ' + orders.length + ' order(s) to MRA (' + inst + ')?', 'The flow wants to interface ' + (orders.length === 1 ? 'this order' : 'these orders') + ' to the Mauritius Revenue Authority:\n\n' + orders.join(', ') + (tripTxt ? '\n\nTrip ' + tripTxt : '') + '\n\nAn order MRA already has is never sent again.', orders.map(function (o) { return { ORDER_NUMBER: o }; }), fs);
+                    emit({ type: 'log', node: n.id, level: 'info', text: 'MRA ' + inst + ': sending ' + orders.length + ' order(s), ' + (+c.parallel || 4) + ' at a time…' });
+                    var mr = await mraA({ orders: orders, instance: inst, tripId: tripTxt, parallel: +c.parallel || 4, approval: c.approve ? 'PERSON' : 'FLOW', flow: opts.flowKey || '', node: n.id, runId: opts.runId || '' }, function (p) {
+                        if (p && p.kind === 'done') emit({ type: 'log', node: n.id, level: /^(INTERFACED|ALREADY_DONE|NOT_REQUIRED)$/.test(p.status) ? 'ok' : 'error', text: p.order + ' → ' + p.status + (p.irn ? ' · IRN ' + p.irn : '') + (p.message && p.status !== 'INTERFACED' ? ' · ' + AFE.preview(p.message, 160) : '') });
+                    });
+                    mr = mr || {}; mr.results = mr.results || [];
+                    mr.failedOrders = mr.results.filter(function (r) { return r.status === 'FAILED' || r.status === 'NOT_SENT'; }).map(function (r) { return r.order; });
+                    set(mr);
+                    var bad = mr.failedOrders.length;
+                    if (bad && !AFE.outEdges(flow, n.id, 'failed', N).length) throw new Error(bad + ' of ' + mr.results.length + ' order(s) not interfaced: ' + mr.results.filter(function (r) { return r.status === 'FAILED' || r.status === 'NOT_SENT'; }).slice(0, 5).map(function (r) { return r.order + ' (' + AFE.preview(r.message || r.status, 80) + ')'; }).join('; ') + (mr.stopped ? ' — ' + mr.stopped : ''));
+                    return { branch: bad ? 'failed' : 'out', out: mr };
                 }
                 case 'http': {
                     var hr = await need('http', 'HTTP')(c.method || 'GET', R(c.url), c.method === 'POST' ? R(c.body) : '');

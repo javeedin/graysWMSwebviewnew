@@ -24,6 +24,23 @@
             }
         },
         {
+            id: 'mra-retry', name: 'Retry failed MRA orders', icon: 'file-invoice', color: '#0f766e', tags: ['MRA interface', 'Approval', 'Teams'],
+            desc: 'Find the orders whose latest MRA try failed (last N days, this pod), let a person approve the list, then send them through the app\'s MRA interface — orders MRA already has are never sent twice. What still fails goes to Teams.',
+            def: {
+                nodes: [
+                    { id: 'start', type: 'start', title: 'Start', config: { inputs: [{ key: 'days', label: 'Look back (days)', type: 'number', default: '3' }] } },
+                    { id: 'q', type: 'query', title: 'Latest try failed', config: { sql: "SELECT order_number,\n       MAX(trip_id) KEEP (DENSE_RANK LAST ORDER BY created_date, id) AS trip_id,\n       MAX(customer_name) KEEP (DENSE_RANK LAST ORDER BY created_date, id) AS customer_name,\n       MAX(failed_reason) KEEP (DENSE_RANK LAST ORDER BY created_date, id) AS last_reason,\n       COUNT(*) AS tries\n  FROM wms_mra_interface_status\n WHERE created_date >= TRUNC(SYSDATE) - {days|num}\n   AND instance_name = {$pod|sql}\n GROUP BY order_number\nHAVING MAX(mra_interface_status) KEEP (DENSE_RANK LAST ORDER BY created_date, id) = 'FAILED'\n ORDER BY MAX(created_date) DESC\n FETCH FIRST 50 ROWS ONLY", outputVar: 'orders' } },
+                    { id: 'if', type: 'condition', title: 'Anything to retry?', config: { mode: 'rules', rules: { combine: 'and', rules: [{ left: '{orders.length}', op: 'gt', right: '0' }] } } },
+                    { id: 'mra', type: 'mra', title: 'Send to MRA', config: { orders: '{orders}', column: 'ORDER_NUMBER', instance: 'LOGIN', approve: true, respectSwitch: true, parallel: 4, maxOrders: 50, outputVar: 'mra' } },
+                    { id: 'tm', type: 'notify', title: 'Alert Teams', config: { subject: '{mra.failedOrders.length} MRA order(s) still failing', text: 'Still not interfaced on {$pod}: {mra.failedOrders|csv}\n\n{mra.results|table}' } },
+                    { id: 'none', type: 'log', title: 'Nothing to retry', config: { message: 'No failed MRA orders in the last {days} day(s) on {$pod}.' } },
+                    { id: 'end', type: 'end', title: 'Done', config: { output: '{mra.results|table}' } },
+                    { id: 'end2', type: 'end', title: 'Nothing', config: { output: 'Nothing to retry.' } }
+                ],
+                edges: [{ from: 'start', to: 'q' }, { from: 'q', to: 'if' }, { from: 'if', to: 'mra', branch: 'true' }, { from: 'if', to: 'none', branch: 'false' }, { from: 'mra', to: 'end', branch: 'out' }, { from: 'mra', to: 'tm', branch: 'failed' }, { from: 'tm', to: 'end' }, { from: 'none', to: 'end2' }]
+            }
+        },
+        {
             id: 'daily-digest', name: 'Daily MRA digest by e-mail', icon: 'envelope-open-text', color: '#e11d48', tags: ['schedule', 'AI', 'e-mail'],
             desc: 'Mon–Fri at 07:30: yesterday\'s MRA results by status, a short digest written by Claude, sent by e-mail with the table.',
             sched: { mode: 'daily', time: '07:30', days: [1, 2, 3, 4, 5], skipIfRunning: true, notifyFail: true },

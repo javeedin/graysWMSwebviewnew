@@ -263,6 +263,66 @@ test('store: text literals fit the column in BYTES (ORA-12899 on a 1,000-charact
     eq(S.fit('x'.repeat(10), 4), 'x\u2026', 'tiny column: one char + …');
 });
 
+test('MRA interface node: orders from rows, switch, approval, all done / some failed, safety limit', async () => {
+    eq(AFE.mraOrders([{ ORDER_NUMBER: '78326003965', X: 1 }, { order_number: 78326003970 }, { ORDER_NUMBER: '78326003965' }]), ['78326003965', '78326003970'], 'rows → unique order numbers (any case, numbers too)');
+    eq(AFE.mraOrders('78326003965, 78326003970\n78326003971;x y'), ['78326003965', '78326003970', '78326003971', 'x', 'y'], 'text split by commas / new lines / spaces');
+    eq(AFE.mraOrders([{ TRX: 'S2V-1' }], 'trx'), ['S2V-1'], 'own column');
+    eq(AFE.mraOrders([{ A: 'no order' }, { __cut: 5 }]), [], 'rows without an order number give none');
+    eq(AFE.mraOrders("1'; DROP TABLE x--"), ['1\'', 'DROP', 'TABLE', 'x--'].filter(o => /^[A-Za-z0-9\-_/]{1,40}$/.test(o)), 'only safe tokens');
+    ok(AFE.placeholderUrl('https://REPLACE-ME/wms/mra/interface') && AFE.placeholderUrl('https://example.com/x') && !AFE.placeholderUrl('https://g09254cbbf8e7af-graysprod.adb.eu-frankfurt-1.oraclecloudapps.com/ords/x'), 'placeholder addresses spotted');
+
+    const calls = [], logs = [];
+    const mra = async (req, onP) => {
+        calls.push(req);
+        const results = req.orders.map(o => ({ order: o, status: o.endsWith('0') ? 'FAILED' : o.endsWith('1') ? 'ALREADY_DONE' : 'INTERFACED', irn: o.endsWith('5') ? 'IRN' + o : null, message: o.endsWith('0') ? 'BRN missing' : 'ok' }));
+        results.forEach((r, i) => onP && onP({ kind: 'done', i, order: r.order, status: r.status, irn: r.irn, message: r.message }));
+        return { ok: true, instance: req.instance, total: results.length, interfaced: results.filter(r => r.status === 'INTERFACED').length, already: results.filter(r => r.status === 'ALREADY_DONE').length, failed: results.filter(r => r.status === 'FAILED').length, notSent: 0, results };
+    };
+    const s = N('start'), q = N('setvar', { assignments: [{ key: 'rows', value: '{in}' }] });
+    const m = N('mra', { orders: '{rows}', approve: false, instance: 'LOGIN', tripId: '{trip}' }), ok1 = N('end', { output: 'ALL {mra.interfaced}' }), bad = N('end', { output: 'FAILED {mra.failedOrders|csv}' });
+    const f = flow([s, q, m, ok1, bad], [E(s, q), E(q, m), E(m, ok1, 'out'), E(m, bad, 'failed')]);
+    let r = await AFE.execute(f, { inputs: { in: [{ ORDER_NUMBER: '78326003965' }, { ORDER_NUMBER: '78326003971' }], trip: 8223 }, pod: 'TEST', adapters: { mra, mraSwitch: async () => 'Y' }, onEvent: (e) => { if (e.type === 'log') logs.push(e.level + ' ' + e.text); } });
+    eq([r.status, r.output], ['ok', 'ALL 1'], 'all interfaced / already done → the "all done" road');
+    eq([calls[0].instance, calls[0].tripId, calls[0].orders], ['TEST', '8223', ['78326003965', '78326003971']], 'instance = the login pod, trip and orders handed to the app');
+    ok(logs.some(l => /^ok 78326003965 → INTERFACED · IRN IRN78326003965/.test(l)) && logs.some(l => /ALREADY_DONE/.test(l)), 'one green log line per order with the IRN');
+
+    r = await AFE.execute(f, { inputs: { in: '78326003965, 78326003970' }, adapters: { mra, mraSwitch: async () => 'Y' } });
+    eq([r.status, r.output], ['ok', "FAILED '78326003970'"], 'a failed order → the "some failed" road with failedOrders');
+
+    const f2 = flow([s, q, m, ok1], [E(s, q), E(q, m), E(m, ok1, 'out')]);
+    r = await AFE.execute(f2, { inputs: { in: '78326003970' }, adapters: { mra, mraSwitch: async () => 'Y' } });
+    ok(r.status === 'failed' && /1 of 1 order\(s\) not interfaced: 78326003970 \(BRN missing\)/.test(r.error), 'failed road not connected → the node fails with the reason: ' + r.error);
+
+    calls.length = 0;
+    r = await AFE.execute(f, { inputs: { in: '78326003965' }, adapters: { mra, mraSwitch: async () => 'N' } });
+    ok(r.status === 'failed' && /switched OFF/.test(r.error) && calls.length === 0, 'switch OFF → nothing sent');
+    const mOff = N('mra', { orders: '{rows}', approve: false, respectSwitch: false });
+    r = await AFE.execute(flow([s, q, mOff], [E(s, q), E(q, mOff)]), { inputs: { in: '78326003965' }, adapters: { mra, mraSwitch: async () => 'N' } });
+    eq([r.status, calls.length], ['ok', 1], 'switch ignored when the node says so');
+
+    calls.length = 0;
+    const mAp = N('mra', { orders: '{rows}', approve: true, instance: 'PROD' });
+    let asked = null;
+    r = await AFE.execute(flow([s, q, mAp], [E(s, q), E(q, mAp)]), { inputs: { in: '78326003965' }, adapters: { mra, human: async (t) => { asked = t; return { decision: 'rejected', by: 'ana' }; } } });
+    ok(r.status === 'failed' && calls.length === 0 && /Send 1 order\(s\) to MRA \(PROD\)/.test(asked.title) && /78326003965/.test(asked.message), 'approval asked with the list; rejected → nothing sent');
+    r = await AFE.execute(flow([s, q, mAp], [E(s, q), E(q, mAp)]), { inputs: { in: '78326003965' }, adapters: { mra, human: async () => ({ decision: 'approved', by: 'ana' }) } });
+    eq([r.status, calls.length, calls[0].approval], ['ok', 1, 'PERSON'], 'approved → sent, audited as approved by a person');
+
+    const mBig = N('mra', { orders: '{rows}', approve: false, maxOrders: 2 });
+    r = await AFE.execute(flow([s, q, mBig], [E(s, q), E(q, mBig)]), { inputs: { in: '1,2,3' }, adapters: { mra } });
+    ok(r.status === 'failed' && /safety limit of 2/.test(r.error), 'more orders than the limit → refused');
+    r = await AFE.execute(flow([s, q, mBig], [E(s, q), E(q, mBig)]), { inputs: { in: [] }, adapters: { mra } });
+    eq(r.status, 'ok', 'no orders → nothing sent, the run carries on');
+    r = await AFE.execute(flow([s, q, mBig], [E(s, q), E(q, mBig)]), { inputs: { in: '1' }, adapters: {} });
+    ok(r.status === 'failed' && /needs the Gray/.test(r.error), 'outside the app: says it needs the app');
+
+    const h = N('http', { method: 'POST', url: 'https://REPLACE-ME/wms/mra/interface' }, { title: 'Call MRA interface' });
+    const iss = AFE.validate(flow([s, h], [E(s, h)])).filter(i => i.node === h.id);
+    ok(iss.some(i => i.level === 'error' && /placeholder/.test(i.msg) && /MRA interface node/.test(i.msg)), 'validate: placeholder address flagged, MRA node suggested');
+    const n2 = AFE.normalize({ nodes: [{ id: 's', type: 'start' }, { id: 'm', type: 'mra_interface', config: { orders: '{x}' } }, { id: 'a', type: 'end' }, { id: 'b', type: 'end' }], edges: [{ from: 's', to: 'm' }, { from: 'm', to: 'a', branch: 'success' }, { from: 'm', to: 'b', branch: 'failed' }] });
+    eq([n2.nodes[1].type, n2.edges.map(e => e.branch).join(',')], ['mra', 'out,out,failed'], 'AI output: mra_interface type + success / failed roads');
+});
+
 test('templates: every starter flow is valid, laid out left to right', () => {
     global.window = global;
     require('../af-templates.js');

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Anthropic;
 using Anthropic.Models.Messages;
@@ -20,6 +21,11 @@ namespace WMSApp
     ///               model, tokens, cost) with the flow / node it came from. Passwords / keys in the text are masked
     ///               (DllInspector.Redact) before anything leaves the PC.
     ///   afAiStatus  whether a key is saved, the model, whether the AI is paused (so the page can say why before a run)
+    ///   afMra       the MRA interface node: orders → MraBatch.RunAsync → MRAProcessor, the same path as the WMS / the AI Agent
+    ///               (Fusion user from ARMODULE/fusion, kept here; an order already SUCCESS / ALREADY_DONE in
+    ///               WMS_MRA_INTERFACE_STATUS is never sent again; every try writes its own row there with source AGENTFLOW;
+    ///               stops after two gateway problems in a row). Live steps go back as afProgress with the same requestId.
+    ///               The kill switch is checked first and every order is audited (AGENTFLOW / mra_interface).
     /// Everything else a flow does goes through actions that already exist (executeGet / executePost / the ai gateway,
     /// fusionSqlExecute, dataLoadFusionRest, codeRun, finMailSend, fusionSqlWatchAlert, aiAudit, aiControlStatus).
     /// </summary>
@@ -40,6 +46,7 @@ namespace WMSApp
                 switch (action)
                 {
                     case "afAi": data = await AgentFlowAiAsync(root, user); break;
+                    case "afMra": data = await AgentFlowMraAsync(wv, root, requestId, user); break;
                     case "afAiStatus":
                         {
                             string key = WMSApp.FusionSql.FusionSqlStore.LoadAiKey();
@@ -58,6 +65,65 @@ namespace WMSApp
                 data = new { ok = false, error = ex.Message };
             }
             PostWebViewMessage(wv, JsonSerializer.Serialize(new { action = "afResponse", requestId, data }));
+        }
+
+        private const int AF_MRA_MAX_ORDERS = 200;
+
+        private async Task<object> AgentFlowMraAsync(WebView2 wv, JsonElement root, string requestId, string user)
+        {
+            if (!await AiControl.IsEnabledAsync(user)) return new { ok = false, error = "Automations are paused (AI Digital Employee › Control) - nothing was sent to MRA." };
+            var orders = new List<string>();
+            if (root.TryGetProperty("orders", out var oEl) && oEl.ValueKind == JsonValueKind.Array)
+                foreach (var x in oEl.EnumerateArray())
+                {
+                    string o = x.ValueKind == JsonValueKind.String ? x.GetString() : x.ValueKind == JsonValueKind.Number ? x.GetRawText() : null;
+                    o = (o ?? "").Trim();
+                    if (Regex.IsMatch(o, @"^[A-Za-z0-9\-_/]{1,40}$") && !orders.Contains(o)) orders.Add(o);
+                }
+            if (orders.Count == 0) return new { ok = false, error = "No order numbers to send to MRA." };
+            if (orders.Count > AF_MRA_MAX_ORDERS) return new { ok = false, error = orders.Count + " orders - at most " + AF_MRA_MAX_ORDERS + " in one step. Split the list (For each over smaller lists)." };
+            string inst = (PStr(root, "instance") ?? "").Trim().ToUpperInvariant();
+            if (inst != "PROD" && inst != "TEST") return new { ok = false, error = "Instance must be PROD or TEST." };
+            var (fusionUser, fusionPass) = await FusionCredentialsService.GetAsync();
+            if (string.IsNullOrEmpty(fusionUser)) return new { ok = false, error = "The Fusion integration user is not available (ARMODULE/fusion) - nothing was sent to MRA." };
+            string trip = PStr(root, "tripId")?.Trim();
+            if (trip != null && !Regex.IsMatch(trip.Trim(), @"^[0-9A-Za-z\-_]{1,30}$")) trip = null;
+            int parallel = root.TryGetProperty("parallel", out var pEl) && pEl.ValueKind == JsonValueKind.Number && pEl.TryGetInt32(out int pn) ? Math.Max(1, Math.Min(6, pn)) : WMSApp.MRA.MraBatch.PARALLEL;
+            string flow = PStr(root, "flow") ?? "", approval = PStr(root, "approval") ?? "FLOW";
+            var sw = Stopwatch.StartNew();
+            void Progress(object p)
+            {
+                try { PostWebViewMessage(wv, JsonSerializer.Serialize(new { action = "afProgress", requestId, data = p })); } catch { }
+            }
+            var (items, stop) = await WMSApp.MRA.MraBatch.RunAsync(orders,
+                order => new WMSApp.MRA.MRAProcessor(fusionUser, fusionPass, inst) { Source = "AGENTFLOW", AppUser = user, TripId = trip },
+                onStart: (i, o) => Progress(new { kind = "start", i, order = o }),
+                onStep: (i, o, msg) => Progress(new { kind = "step", i, order = o, step = msg }),
+                onDone: (i, it) => Progress(new { kind = "done", i, order = it.Order, status = it.Status, irn = it.Result?.IrnCode, message = it.Result != null ? it.Result.Message : it.NotSentReason }),
+                parallel: parallel);
+            int interfaced = 0, already = 0, notRequired = 0, failed = 0, notSent = 0;
+            var results = new List<object>();
+            foreach (var it in items)
+            {
+                if (it == null) continue;
+                if (it.Result == null)
+                {
+                    notSent++;
+                    results.Add(new { order = it.Order, status = "NOT_SENT", irn = (string)null, message = "Not sent: " + it.NotSentReason, step = (string)null, gateway = (string)null });
+                    continue;
+                }
+                var r = it.Result;
+                switch (it.Status)
+                {
+                    case "INTERFACED": interfaced++; break;
+                    case "ALREADY_DONE": already++; break;
+                    case "NOT_REQUIRED": notRequired++; break;
+                    default: failed++; break;
+                }
+                results.Add(new { order = it.Order, status = it.Status, irn = r.IrnCode, message = r.Message, step = r.CurrentStep.ToString(), gateway = r.GatewayProblem });
+                AiControl.Audit(new AiControl.AuditEvent { User = user, Source = "AGENTFLOW", Action = "mra_interface", Outcome = it.Status, Approval = approval, Instance = inst, Ref = "ORDER:" + it.Order, Detail = (flow.Length > 0 ? "flow " + flow + " - " : "") + r.Message });
+            }
+            return new { ok = true, instance = inst, total = orders.Count, interfaced, already, notRequired, failed, notSent, stopped = stop, ms = sw.ElapsedMilliseconds, results };
         }
 
         private async Task<object> AgentFlowAiAsync(JsonElement root, string user)

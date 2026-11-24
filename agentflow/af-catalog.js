@@ -18,6 +18,7 @@
         { id: 'code', label: 'Code & transform', icon: 'code' },
         { id: 'logic', label: 'Logic & flow', icon: 'code-branch' },
         { id: 'human', label: 'People (human in the loop)', icon: 'user-check' },
+        { id: 'wms', label: 'Warehouse & MRA', icon: 'warehouse' },
         { id: 'output', label: 'Send & finish', icon: 'paper-plane' },
         { id: 'canvas', label: 'Canvas', icon: 'note-sticky' }
     ];
@@ -127,6 +128,23 @@
             ports: OUT, outVars: function (c) { return [c.outputVar || 'written']; },
             ai: 'write {sql,approve:true} — change APEX data; keep approve true'
         },
+        mra: {
+            group: 'wms', label: 'MRA interface', icon: 'file-invoice', color: '#0f766e',
+            desc: 'Interface orders to the Mauritius Revenue Authority with the same processor as the WMS (MRAProcessor in the app): the Fusion user stays in the app, an order MRA already has is never sent again, and every try is written to WMS_MRA_INTERFACE_STATUS (source AGENTFLOW).',
+            def: function () { return { orders: '{orders}', column: 'ORDER_NUMBER', instance: 'LOGIN', tripId: '', approve: true, respectSwitch: true, parallel: 4, maxOrders: 50, outputVar: 'mra' }; },
+            fields: [{ k: 'orders', t: 'text', label: 'Orders', tpl: true, req: true, ph: '{rows}  or  {ord.ORDER_NUMBER}  or  78326003965, 78326003970' },
+            { t: 'info', text: 'A list of rows (the order number is read from the column below), one row, or order numbers separated by commas / new lines.' },
+            { k: 'column', t: 'text', label: 'Column with the order number (for rows)', ph: 'ORDER_NUMBER' }, { k: 'instance', t: 'select', label: 'Instance', opts: PODS },
+            { k: 'tripId', t: 'text', label: 'Trip (optional — written with each try)', tpl: true },
+            { k: 'approve', t: 'bool', label: 'A person approves the list before anything is sent (recommended)' },
+            { k: 'respectSwitch', t: 'bool', label: 'Follow the WMS › MRA Interface switch — send nothing while it is OFF' },
+            { k: 'parallel', t: 'number', label: 'Orders at a time', min: 1, max: 6 }, { k: 'maxOrders', t: 'number', label: 'Safety limit — refuse more orders than', min: 1, max: 200 },
+            { k: 'outputVar', t: 'var', label: 'Save the result in', req: true }],
+            summary: function (c) { return (c.approve ? '🔒 ' : '') + (c.instance && c.instance !== 'LOGIN' ? c.instance + ' · ' : '') + short(c.orders || '(orders)', 34) + ' → MRA'; },
+            ports: function () { return [{ id: 'out', label: 'all done', tone: 'yes' }, { id: 'failed', label: 'some failed', tone: 'no' }]; },
+            outVars: function (c) { var v = c.outputVar || 'mra'; return [v, v + '.results', v + '.failedOrders', v + '.interfaced', v + '.already', v + '.failed', v + '.notSent']; },
+            ai: 'mra {orders:"{rows}"|"{ord.ORDER_NUMBER}"|"78326003965, 78326003970",column:ORDER_NUMBER,instance:LOGIN|PROD|TEST,tripId?,approve:true,respectSwitch:true,outputVar:mra} — the REAL MRA interface of the app (never use http for MRA; there is no MRA REST endpoint). Output {interfaced, already, failed, notSent, results:[{order,status,irn,message}], failedOrders}. Ports: out = every order interfaced / already done; failed = some failed or not sent (unconnected → the node fails)'
+        },
         http: {
             group: 'data', label: 'HTTP / REST', icon: 'globe', color: '#0891b2',
             desc: 'Call a REST API (GET / POST) — e.g. the app\'s ORDS endpoints. The answer is parsed when it is JSON.',
@@ -135,7 +153,7 @@
             { k: 'body', t: 'code', lang: 'json', label: 'Body (POST)', rows: 4, tpl: true, show: function (c) { return c.method === 'POST'; } }, { k: 'outputVar', t: 'var', label: 'Save the answer in', req: true }],
             summary: function (c) { return (c.method || 'GET') + ' ' + short(String(c.url || '').replace(/^https?:\/\/[^/]+/, ''), 38); },
             ports: OUT, outVars: function (c) { return [c.outputVar || 'response']; },
-            ai: 'http {method:GET|POST,url,body?,outputVar}'
+            ai: 'http {method:GET|POST,url,body?,outputVar} — only for a REAL address you were given; never invent one (no REPLACE-ME placeholders)'
         },
         fusionrest: {
             group: 'data', label: 'Fusion REST', icon: 'cloud-arrow-up', color: '#0e7490',

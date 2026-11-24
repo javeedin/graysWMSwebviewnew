@@ -27,11 +27,12 @@
 
     // ── transport ───────────────────────────────────────────────────────────
     var pending = {};
-    AFH.host = function (action, payload, ms) {
+    /** onProgress (optional) gets the host's afProgress messages for this request (e.g. each MRA order as it finishes). */
+    AFH.host = function (action, payload, ms, onProgress) {
         return new Promise(function (resolve, reject) {
             if (!AFH.hasHost()) { reject(new Error('Open Agent Flow inside the Gray\'s WMS app — this needs the app (' + action + ').')); return; }
             var id = 'af_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
-            pending[id] = { resolve: resolve, reject: reject };
+            pending[id] = { resolve: resolve, reject: reject, onProgress: onProgress || null };
             window.chrome.webview.postMessage(Object.assign({ action: action, requestId: id, appUser: AFH.user() }, payload || {}));
             setTimeout(function () { if (pending[id]) { delete pending[id]; reject(new Error(action + ' did not answer in time')); } }, ms || 180000);
         });
@@ -39,12 +40,13 @@
     if (AFH.hasHost()) window.chrome.webview.addEventListener('message', function (ev) {
         var r = ev.data; if (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) { return; } }
         if (!r || !r.requestId || !pending[r.requestId]) return;
+        if (r.action === 'afProgress') { var pr = pending[r.requestId]; if (pr.onProgress) { try { pr.onProgress(r.data || {}); } catch (e) { } } return; }
         var cb = pending[r.requestId]; delete pending[r.requestId];
         if (r.action === 'error') cb.reject(new Error((r.data && r.data.message) || r.message || 'The app reported an error'));
         else if (r.action === 'restResponse') cb.resolve({ rest: true, ok: r.success !== false, status: r.statusCode, text: r.data });
         else cb.resolve(r.data == null ? r : r.data);
     });
-    AFH.hostOk = function (action, payload, ms) { return AFH.host(action, payload, ms).then(function (d) { if (d && (d.ok === false || d.success === false)) throw new Error(d.error || d.content || d.message || (action + ' failed')); return d; }); };
+    AFH.hostOk = function (action, payload, ms, onProgress) { return AFH.host(action, payload, ms, onProgress).then(function (d) { if (d && (d.ok === false || d.success === false)) throw new Error(d.error || d.content || d.message || (action + ' failed')); return d; }); };
     function restOut(r) {
         var text = r && r.text != null ? r.text : r && r.data != null ? r.data : r;
         if (typeof text !== 'string') text = text == null ? '' : JSON.stringify(text);
@@ -143,6 +145,16 @@
                 });
             },
             js: function (code, vars) { return AFH.js(code, vars); },
+            /** MRA interface: the app's MRAProcessor (host afMra); allow ~1 min per order, at least 10 min. */
+            mra: function (req, onProgress) {
+                var ms = Math.max(600000, (req.orders || []).length * 60000 / Math.max(1, req.parallel || 4) + 120000);
+                return AFH.hostOk('afMra', { orders: req.orders, instance: req.instance, tripId: req.tripId || '', parallel: req.parallel || 4, approval: req.approval || 'FLOW', flow: req.flow || ctxInfo.flowKey || '', node: req.node || '', runId: req.runId || ctxInfo.runId || '' }, ms, onProgress);
+            },
+            /** The WMS › MRA Interface switch of an instance: 'Y' / 'N', or null when the table is missing / unreadable. */
+            mraSwitch: function (instance) {
+                return AFH.rows("SELECT interface_flag FROM wms_mra_interface_config WHERE UPPER(instance_name) = '" + String(instance || 'PROD').toUpperCase().replace(/[^A-Z]/g, '') + "'", 2)
+                    .then(function (r) { return r.length ? String(r[0].INTERFACE_FLAG || '').toUpperCase() || null : null; }).catch(function () { return null; });
+            },
             email: function (m) { return AFH.hostOk('finMailSend', { method: m.method || '', to: m.to, cc: m.cc || '', subject: m.subject, html: m.html, source: 'AGENTFLOW', auditAction: 'flow_email' }, 600000); },
             notify: function (m) { return AFH.hostOk('fusionSqlWatchAlert', { subject: m.subject, text: m.text, teamsWebhook: m.hook || '', emailTo: m.emailTo || '' }, 120000); }
         };

@@ -787,6 +787,7 @@
         var body = U.$('#con-body'); U.wireLinks(body);
         body.addEventListener('click', function (e) {
             var ob = e.target.closest('[data-out]'); if (ob) { var a = ob.getAttribute('data-out'); if (a === 'fmt' || a === 'raw') { AF.outMode = a; AF.renderConsole(); } else if (a === 'open') AF.openOutput(); else if (a === 'tab') { e.preventDefault(); AF.showConsole('output', true); } else if (a === 'copy') { var d = AF.outData(); if (d) U.copyRich(U.fmtValue(d.value), U.textValue(d.value)); } return; }
+            var fx = e.target.closest('[data-fix]'); if (fx) { e.stopPropagation(); if (fx.getAttribute('data-fix') === 'mra') AF.fixToMra(fx.getAttribute('data-fnode')); return; }
             if (e.target.closest('.out-step')) return;
             var ln = e.target.closest('[data-node]'); if (ln && AF.node(ln.getAttribute('data-node'))) { cv.select([ln.getAttribute('data-node')]); cv.center(ln.getAttribute('data-node')); }
         });
@@ -802,6 +803,23 @@
         AF.renderConsole(); AF.paintOutFlags();
     };
     /** One line on the console bar: how the last run went (shown most clearly while the log is hidden). */
+    /** Problems › "Replace with the MRA interface node": an HTTP node with a made-up MRA address becomes the real MRA node, in place
+     *  (same position, title and roads; the order number is taken from the body, e.g. {ord.ORDER_NUMBER}). Undo brings it back. */
+    AF.fixToMra = function (id) {
+        var n = AF.node(id); if (!n) return;
+        AF.snap();
+        var c = n.config || {}, src = String(c.body || '') + ' ' + String(c.url || ''), m = /\{\s*([A-Za-z_$][\w$]*)\.(ORDER_NUMBER|ORDERNUMBER|ORDER_NO|ORDER)\b[^}]*\}/i.exec(src);
+        var cfg = C.TYPES.mra.def();
+        cfg.orders = m ? '{' + m[1] + '.' + m[2] + '}' : '{orders}';
+        var inLoop = AF.flow.edges.some(function (e) { return e.to === n.id && e.branch === 'each'; });
+        // a person approving upstream (e.g. an Approval before the For each) already checked the list: no second approval per order
+        var seen = {}, todo = [n.id], approvedBefore = false;
+        while (todo.length) { var cur = todo.pop(); AF.flow.edges.forEach(function (e) { if (e.to === cur && !seen[e.from]) { seen[e.from] = 1; var a = AF.node(e.from); if (a && (a.type === 'approve' || a.type === 'review') && e.branch === 'approved') approvedBefore = true; todo.push(e.from); } }); }
+        if (inLoop && approvedBefore) cfg.approve = false;
+        n.type = 'mra'; n.config = cfg; if (!n.title || /^http/i.test(n.title)) n.title = 'MRA interface';
+        cv.flow = AF.flow; cv.render(); cv.select([n.id]); AF.changed(); AF.tab = 'settings'; AF.renderInspector();
+        U.toast('“' + n.title + '” is now the MRA interface node (orders: ' + cfg.orders + ')' + (inLoop && approvedBefore ? ' — it runs once per order; the Approval before the loop covers the list' : inLoop ? ' — it runs once per order and asks a person each time; an Approval before the loop could check the whole list once instead' : '') + '. Steps that wrote your own MRA log row can go: the app logs every try in WMS_MRA_INTERFACE_STATUS.', 'ok', 9000);
+    };
     AF.paintConSum = function () {
         var el = U.$('#con-sum'); if (!el) return;
         var run = AF.watch;
@@ -872,7 +890,7 @@
         var run = AF.watch;
         if (AF.con === 'output') { AF.renderOutput(body); return; }
         if (AF.con === 'issues') {
-            body.innerHTML = AF.issues.length ? AF.issues.map(function (i) { return '<div class="issue" data-node="' + esc(i.node || '') + '"><i class="fas fa-' + (i.level === 'error' ? 'circle-exclamation error' : i.level === 'warn' ? 'triangle-exclamation warn' : 'circle-info info') + '"></i><span>' + esc(i.msg) + '</span></div>'; }).join('') : '<div class="issue"><i class="fas fa-circle-check" style="color:#4ade80"></i><span>No problems found.</span></div>';
+            body.innerHTML = AF.issues.length ? AF.issues.map(function (i) { return '<div class="issue" data-node="' + esc(i.node || '') + '"><i class="fas fa-' + (i.level === 'error' ? 'circle-exclamation error' : i.level === 'warn' ? 'triangle-exclamation warn' : 'circle-info info') + '"></i><span>' + esc(i.msg) + '</span>' + (i.fix === 'mra' ? '<button class="fixbtn" data-fix="mra" data-fnode="' + esc(i.node) + '"><i class="fas fa-file-invoice"></i> Replace with the MRA interface node</button>' : '') + '</div>'; }).join('') : '<div class="issue"><i class="fas fa-circle-check" style="color:#4ade80"></i><span>No problems found.</span></div>';
             return;
         }
         if (AF.con === 'vars') {

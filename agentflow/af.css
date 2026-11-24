@@ -499,3 +499,5 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 @media (max-width: 1250px) { .inspector { width: 320px; } .palette { width: 190px; } .flows { width: 210px; } .grid2 { grid-template-columns: 1fr; } }
 .drawer .db.paper { background: #f1f5f9; padding-top: 0; }
 .drawer .db.paper .out-top { margin: 0 -2px; }
+.con-body .issue .fixbtn { margin-left: 10px; border: 1px solid #5eead4; background: #0f766e; color: #fff; border-radius: 6px; padding: 2px 9px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; font-family: 'Segoe UI', system-ui, sans-serif; }
+.con-body .issue .fixbtn:hover { background: #115e59; }

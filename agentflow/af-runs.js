@@ -91,7 +91,7 @@
                 case 'tool': log('tool', (title || '') + ' 🛠 ' + ev.tool + ': ' + E.preview(ev.input, 160) + (ev.thought ? '  — ' + E.preview(ev.thought, 120) : ''), ev.node); break;
                 case 'tool-done': log(ev.ok ? 'tool' : 'warn', '   ↳ ' + ev.out, ev.node); break;
                 case 'loop': if (ns) { ns.loop = (ev.i + 1) + '/' + ev.n; } break;
-                case 'log': log(ev.level === 'error' ? 'err' : ev.level === 'warn' ? 'warn' : 'info', ev.text, ev.node); break;
+                case 'log': log(ev.level === 'error' ? 'err' : ev.level === 'warn' ? 'warn' : ev.level === 'ok' ? 'ok' : 'info', ev.text, ev.node); break;
                 case 'waiting': if (ns) ns.status = 'waiting'; log('wait', '✋ Waiting for a person: ' + (ev.task.title || ev.task.kind), ev.node); break;
                 case 'answered': if (ns) ns.status = 'running'; log('ok', '✋ Answered: ' + (ev.decision.decision || '') + (ev.decision.by ? ' by ' + ev.decision.by : ''), ev.node); break;
             }

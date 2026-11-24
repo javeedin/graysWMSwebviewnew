@@ -11,7 +11,7 @@ steps on a canvas, connected left to right, run by the app — by hand, on a sch
 | **Monitor** | Every run of every PC: KPIs, runs per day by status, health per flow, the runs list; a run opens with its steps, times, roads taken, variables and people steps — Retry, Run again, Stop, Show on the canvas |
 | **Needs you** | People steps waiting for an answer (from any PC): approve / reject, fill the form, edit and approve a draft |
 | **Schedules** | Which PC runs the schedules, this PC on / off, every scheduled flow with its next and last run |
-| **Templates** | Eight starter flows (MRA watchdog, daily digest, triage, data analyst agent, Python analysis, for each, approval before a change, Fusion lookup with a guardrail) |
+| **Templates** | Nine starter flows (MRA watchdog, retry failed MRA orders, daily digest, triage, data analyst agent, Python analysis, for each, approval before a change, Fusion lookup with a guardrail) |
 
 ## Building
 
@@ -39,10 +39,23 @@ Filters: `{name|sql}` (a quoted SQL literal — always use it for text in SQL), 
 | Code & transform | **Python** (pandas, matplotlib …; `vars` in, `result` out, `output.csv` → rows, the first `.png` → image; AI admins only), **JavaScript** (sealed sandbox), **Set variables**, **Transform list** (filter, sort, keep columns, first N, unique, group & total, map, join — no code) |
 | Logic & flow | **If / Else** (rules, or a JS expression), **Switch**, **For each** (collects a value per round), **Parallel**, **Wait**, **Run workflow** (another flow as one step), **Check (guardrail)** |
 | People | **Approval**, **Ask a person** (a form), **Human review** (edit a draft, then approve) |
+| Warehouse & MRA | **MRA interface** — sends orders to the Mauritius Revenue Authority through the app's own MRA processor (see below) |
 | Send & finish | **Send e-mail** (the mail setup of this PC: Outlook / Microsoft 365 / SMTP), **Teams / alert**, **Log**, **End** (output + success / failed) |
 | Canvas | **Sticky note** |
 
 **Run settings** (every node): retries with a growing wait, a time limit, and what happens when it still fails — stop the run, carry on with an empty output, or take the **error** road. *Skip this node* passes straight through.
+
+## MRA interface node
+
+The **MRA interface** node (Warehouse & MRA) is the only way a flow sends orders to MRA — there is no MRA REST address to call. It runs the same processor as the WMS (`MRAProcessor`, through the host action `afMra`):
+
+- **Orders**: a list of rows (`{rows}`, the order number read from the column you name — ORDER_NUMBER by default), one row, or numbers separated by commas / new lines. One node over the whole list is quicker than one per order (4 orders at a time).
+- The Fusion user stays in the app; an order MRA already has (SUCCESS / ALREADY_DONE in WMS_MRA_INTERFACE_STATUS) is **never sent again**; every try writes its own row there with source **AGENTFLOW**; after two MRA gateway problems in a row the rest are *not sent* (safe to retry).
+- **A person approves the list first** (on by default); **follows the WMS › MRA Interface switch** (sends nothing while it is OFF); a safety limit refuses more orders than you set (default 50, at most 200); the AI pause switch stops it; every order is audited (AGENTFLOW / mra_interface).
+- The run log shows one line per order as it finishes (green: interfaced with the IRN / already in MRA / not required; red: failed with the reason). The result `{mra}` holds the counts, `results` (order, status, IRN, message) and `failedOrders`.
+- Roads: **all done** and **some failed** — when *some failed* is not connected the node fails with the orders and reasons.
+- Template **Retry failed MRA orders** = orders whose latest try failed in the last N days on this pod → approval → MRA → Teams for what still fails.
+- An HTTP node with a made-up address (REPLACE-ME, example.com …) is flagged in **Problems**; one for MRA gets **Replace with the MRA interface node**, which turns it into the real node in place (order number taken from the body, e.g. `{ord.ORDER_NUMBER}`; no second approval per order when an Approval before the loop already covers the list). Steps that wrote their own MRA log row are no longer needed.
 
 ## Build with AI
 
@@ -84,5 +97,5 @@ APEX, created and upgraded by the page (or run `apex_sql/104_agent_flow.sql` onc
 
 ## Tests
 
-- `node agentflow/tests/af-engine.test.js` (CI): templates, filters, rules, schedules / cron, layout, validation, normalisation of old and AI flows, and runs with If / Switch / AI Router / For each / Parallel / fan-out, retries, error roads, time limits, cancel, sub-flows, agent tool loop, write approval and resume after a person answered inside a loop.
+- `node agentflow/tests/af-engine.test.js` (CI): text literals cut to the column size in bytes (no ORA-12899), the MRA node (orders from rows / text, switch, approval, all done / some failed roads, safety limit, placeholder addresses), templates, filters, rules, schedules / cron, layout, validation, normalisation of old and AI flows, and runs with If / Switch / AI Router / For each / Parallel / fan-out, retries, error roads, time limits, cancel, sub-flows, agent tool loop, write approval and resume after a person answered inside a loop.
 - The page was tested in headless Chromium with a fake host (the APEX gateway on SQLite): tables created, template → save → schedule → run → monitor → drawer, form + approval dialogs, a run taken over from Needs you, Build with AI, quick add / drag-to-connect / undo, Python test, the scheduler starting a due flow; hide / show of the run log (kept after a reload, not reopened by a run), the formatted output of the Python template (Markdown, tables, chart, step results, raw view), the reader with .html / .md through the Save dialog, the inspector Output tab, the monitor drawer reading the output back from APEX, and the cleaning of unsafe HTML.
