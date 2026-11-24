@@ -112,7 +112,7 @@
                     return S.runs.set(run.key, { status: run.status, steps: run.steps, ended: run.status !== 'WAITING', ms: run.ms, error: res.error || null, output: res.output === undefined ? null : E.preview(res.output, 3800), cost: run.cost, failedNode: res.failedNode || null, node: run.node, task: run.status === 'WAITING' ? undefined : null });
                 });
                 queue(run, function () { return S.runs.saveTrace(run.key, run.prior.concat(res.trace)); });
-                if (run.status !== 'WAITING') queue(run, function () { return S.runs.saveState(run.key, { inputs: run.inputs, ctx: JSON.parse(E.snapshot(res.ctx, 150000)), node: res.failedNode || null, frames: res.failedFrames || [] }); });
+                if (run.status !== 'WAITING') queue(run, function () { return S.runs.saveState(run.key, { inputs: run.inputs, ctx: JSON.parse(E.snapshot(res.ctx, 150000)), output: res.output === undefined ? undefined : JSON.parse(E.snapshot({ v: res.output }, 60000)).v, node: res.failedNode || null, frames: res.failedFrames || [] }); });
                 if (run.flowKey !== '(unsaved)') queue(run, function () { return S.flows.lastRun(run.flowKey, run.status); });
                 if (run.status === 'CANCELLED' || run.status === 'FAILED') queue(run, function () { return S.tasks.cancelForRun(run.key); });
             }

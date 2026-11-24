@@ -160,21 +160,36 @@
         var st = meta.stale ? 'INTERRUPTED' : meta.status, trace = meta.trace || [], maxMs = Math.max.apply(null, [1].concat(trace.map(function (s) { return s.ms || 0; })));
         var canRetry = ['FAILED', 'INTERRUPTED', 'CANCELLED'].indexOf(st) >= 0 || (st === 'RUNNING' && R.isStale(meta.hb) && !live);
         var running = (st === 'RUNNING' || st === 'WAITING') && !(meta.stale);
-        var tab = dr.getAttribute('data-tab') || 'steps';
+        var outVal = meta.state && meta.state.output !== undefined ? meta.state.output : (meta.output || undefined);
+        if (live && live.result && live.result.output !== undefined) outVal = live.result.output;
+        var tab = dr.getAttribute('data-tab') || (outVal !== undefined && st === 'OK' ? 'output' : 'steps');
+        dr.setAttribute('data-tab', tab);
         dr.innerHTML = '<div class="dh"><h2>' + U.statusPill(st) + ' ' + esc(meta.flowName) + '<span style="flex:1"></span><button class="iconbtn" id="d-x"><i class="fas fa-xmark"></i></button></h2>' +
             '<div class="kv" style="grid-template-columns:90px 1fr 90px 1fr;font-size:12px"><span class="k">Started</span><span>' + esc(meta.started) + '</span><span class="k">Time</span><span>' + (meta.ms != null ? R.fmtMs(meta.ms) : '—') + ' · ' + (meta.steps || 0) + ' steps</span>' +
             '<span class="k">Trigger</span><span>' + esc(meta.trigger) + '</span><span class="k">PC / by</span><span>' + esc(meta.pc) + ' · ' + esc(meta.by) + '</span><span class="k">AI cost</span><span>$' + (meta.cost || 0).toFixed(4) + '</span><span class="k">Run</span><span class="faint">' + esc(meta.key) + '</span></div>' +
-            (meta.error ? '<div class="note-err" style="margin:10px 0 0">' + esc(meta.error) + '</div>' : '') + (meta.output && !meta.error ? '<div class="info" style="margin:10px 0 0"><b>Output:</b> ' + esc(meta.output) + '</div>' : '') +
+            (meta.error ? '<div class="note-err" style="margin:10px 0 0">' + esc(meta.error) + '</div>' : '') + (outVal !== undefined && !meta.error ? '<div class="info d-outline" style="margin:10px 0 0;cursor:pointer" title="See it formatted"><b>Output:</b> ' + esc(E.preview(outVal, 160)) + ' <a href="#" style="color:#6d28d9;font-weight:700;white-space:nowrap">formatted →</a></div>' : '') +
             '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">' + (meta.flowKey !== '(unsaved)' ? '<button class="btn" id="d-show"><i class="fas fa-diagram-project"></i> Show on the canvas</button>' : '') +
             (canRetry && meta.flowKey !== '(unsaved)' ? '<button class="btn pri" id="d-retry"><i class="fas fa-rotate-right"></i> Carry on from the failed step</button><button class="btn" id="d-again"><i class="fas fa-play"></i> Run again with the same inputs</button>' : '') +
             (running ? '<button class="btn stop" id="d-stop"><i class="fas fa-stop"></i> Stop</button>' : '') + (st === 'WAITING' ? '<button class="btn" id="d-task"><i class="fas fa-hand"></i> Answer</button>' : '') +
             '<button class="btn ghost" id="d-copy"><i class="fas fa-copy"></i> Copy</button></div></div>' +
-            '<div class="ins-tabs" style="padding:0 14px">' + [['steps', 'Steps', 'list-check'], ['vars', 'Variables', 'cube'], ['people', 'People', 'user-check']].concat(live ? [['log', 'Log', 'terminal']] : []).map(function (t) { return '<button data-tab="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + U.icon(t[2]) + ' ' + t[1] + '</button>'; }).join('') + '</div><div class="db" id="d-body"></div>';
+            '<div class="ins-tabs" style="padding:0 14px">' + [['output', 'Output', 'file-lines'], ['steps', 'Steps', 'list-check'], ['vars', 'Variables', 'cube'], ['people', 'People', 'user-check']].concat(live ? [['log', 'Log', 'terminal']] : []).map(function (t) { return '<button data-tab="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + U.icon(t[2]) + ' ' + t[1] + '</button>'; }).join('') + '</div><div class="db" id="d-body"></div>';
         var body = dr.querySelector('#d-body');
         var draw = function () {
             tab = dr.getAttribute('data-tab') || 'steps';
             U.$$('.ins-tabs button', dr).forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === tab); });
-            if (tab === 'steps') body.innerHTML = trace.length ? '<div class="steps">' + trace.map(function (s) {
+            body.classList.toggle('paper', tab === 'output');
+            if (tab === 'output') {
+                var vars = (meta.state && meta.state.ctx) || {}, names = Object.keys(vars).filter(function (k) { return k.charAt(0) !== '$' && vars[k] !== undefined; });
+                body.innerHTML = '<div class="out-top"><b><i class="fas fa-flag-checkered"></i> Final output</b><span class="sp"></span>' + (outVal !== undefined || names.length ? '<button class="btn sm" id="d-ocopy"><i class="fas fa-copy"></i> Copy</button><button class="btn sm pri" id="d-obig"><i class="fas fa-up-right-and-down-left-from-center"></i> Open</button>' : '') + '</div>' +
+                    (outVal !== undefined ? '<div class="out-doc">' + U.fmtValue(outVal) + '</div>' : '<div class="out-empty">This run has no final output' + (st === 'OK' ? ' — give the End node an output to see it here.' : '.') + '</div>') +
+                    (names.length ? '<div class="out-steps-h">Variables at the end <span class="faint">(' + names.length + ')</span></div>' + names.map(function (k, i) { return '<details class="out-step" data-i="' + i + '"><summary><span class="ic" style="background:#64748b"><i class="fas fa-cube"></i></span><code>{' + esc(k) + '}</code><span class="pv">' + esc(E.preview(vars[k], 140)) + '</span></summary><div class="out-step-b"></div></details>'; }).join('') : '');
+                U.wireLinks(body);
+                U.$$('.out-step', body).forEach(function (det) { det.addEventListener('toggle', function () { var b2 = det.querySelector('.out-step-b'); if (det.open && !b2.innerHTML) b2.innerHTML = U.fmtValue(vars[names[+det.getAttribute('data-i')]]); }); });
+                var steps = names.map(function (k) { return { title: k, name: k, icon: 'cube', color: '#64748b', value: vars[k] }; });
+                var ob = body.querySelector('#d-obig'); if (ob) ob.onclick = function () { U.outputViewer({ title: meta.flowName, sub: meta.started + ' · ' + (meta.ms != null ? R.fmtMs(meta.ms) : '') + ' · run ' + meta.key, value: outVal, steps: steps }); };
+                var oc = body.querySelector('#d-ocopy'); if (oc) oc.onclick = function () { var v = outVal !== undefined ? outVal : vars[names[0]]; U.copyRich(U.fmtValue(v), U.textValue(v)); };
+            }
+            else if (tab === 'steps') body.innerHTML = trace.length ? '<div class="steps">' + trace.map(function (s) {
                 var t = C.TYPES[s.type] || {};
                 return '<div class="s"><div class="ico ' + esc(s.status) + '"><i class="fas fa-' + ({ ok: 'check', failed: 'xmark', error: 'triangle-exclamation', skipped: 'forward', waiting: 'hand', running: 'circle-notch fa-spin' }[s.status] || 'circle') + '"></i></div><div style="min-width:0"><div class="t">' + (t.icon ? '<span style="color:' + t.color + '">' + U.icon(t.icon) + '</span> ' : '') + esc(s.title || s.node) + (s.branch && s.branch !== 'out' ? ' <span class="pill ' + (/^(true|approved|pass)$/.test(s.branch) ? 'ok' : /^(false|rejected|fail|error)$/.test(s.branch) ? 'err' : 'info') + '">→ ' + esc(branchLabel(meta, s)) + '</span>' : '') + (s.attempt > 1 ? ' <span class="pill warn">try ' + s.attempt + '</span>' : '') + '</div>' +
                     (s.err ? '<div class="o e">' + esc(s.err) + '</div>' : s.out ? '<div class="o">' + esc(s.out) + '</div>' : '') +
@@ -186,6 +201,7 @@
             else if (tab === 'log' && live) body.innerHTML = '<div class="out-box" style="max-height:none;background:#0b1020">' + live.logs.map(function (l) { return esc(l.t + '  ' + l.text); }).join('\n') + '</div>';
         };
         U.$$('.ins-tabs button', dr).forEach(function (b) { b.onclick = function () { dr.setAttribute('data-tab', b.getAttribute('data-tab')); draw(); }; });
+        var ol = dr.querySelector('.d-outline'); if (ol) ol.onclick = function (e) { e.preventDefault(); dr.setAttribute('data-tab', 'output'); draw(); };
         draw();
         dr.querySelector('#d-x').onclick = close;
         var b;

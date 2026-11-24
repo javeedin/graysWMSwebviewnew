@@ -7,7 +7,7 @@ steps on a canvas, connected left to right, run by the app — by hand, on a sch
 
 | Tab | What it is for |
 |---|---|
-| **Studio** | Flows list · node palette · canvas · settings of the selected node · run console (log, variables, problems) |
+| **Studio** | Flows list · node palette · canvas · settings of the selected node · run console (run log, formatted output, variables, problems) |
 | **Monitor** | Every run of every PC: KPIs, runs per day by status, health per flow, the runs list; a run opens with its steps, times, roads taken, variables and people steps — Retry, Run again, Stop, Show on the canvas |
 | **Needs you** | People steps waiting for an answer (from any PC): approve / reject, fill the form, edit and approve a draft |
 | **Schedules** | Which PC runs the schedules, this PC on / off, every scheduled flow with its next and last run |
@@ -57,6 +57,16 @@ All AI calls go through the host action `afAi` (the Fusion SQL Claude key, never
 - **Run options**: try-out (not recorded), *Run from the selected node* (with the last run's variables), *Test only this node*.
 - A run of an unsaved flow is not recorded; save to keep its history.
 - Stop works here at once, and from another PC within a minute.
+- **Hide / show the run log**: the *Hide* / *Show* button on the console bar, a click on the empty part of the bar, the *Run log* button in the toolbar, or Ctrl+`. The choice is kept on this PC, and a run never opens a log you hid — the canvas shows the progress and the bar keeps one line with how the last run went. Drag the top edge to make it taller.
+
+### Formatted output
+
+When a run ends well the console switches to **Output**: the End node's output as a document — Markdown headings, bold, lists, tables, quotes and code blocks; a list of rows as a table (numbers right-aligned); the Python node's chart as a picture with its `output.csv` table, result and printed output; other values as key / value tables. Below it, **each step's result** in the order the steps ran (opened on a click). *Raw* shows the text exactly as written.
+
+- **Output** in the toolbar, on the finished run bar, or Ctrl+Shift+O opens the large reader: the final output and every step on the left; *Copy* (with formatting — pastes as tables and headings in Outlook, Teams or Word), *Copy text*, *.html* (a self-contained page), *.md / .json*, *Print*. Files are saved through the app's Save dialog.
+- A node's **Output** tab (inspector) shows its own result formatted, with the raw value under a fold and *Open* for the reader.
+- **Monitor** › a run opens on **Output** when it has one (the full output is kept with the run's state), with the variables at the end below it.
+- The output is cleaned before it is shown: no scripts, event handlers, frames or forms; links open in your browser, never inside the app.
 
 ## People in the loop
 
@@ -75,4 +85,4 @@ APEX, created and upgraded by the page (or run `apex_sql/104_agent_flow.sql` onc
 ## Tests
 
 - `node agentflow/tests/af-engine.test.js` (CI): templates, filters, rules, schedules / cron, layout, validation, normalisation of old and AI flows, and runs with If / Switch / AI Router / For each / Parallel / fan-out, retries, error roads, time limits, cancel, sub-flows, agent tool loop, write approval and resume after a person answered inside a loop.
-- The page was tested in headless Chromium with a fake host (the APEX gateway on SQLite): tables created, template → save → schedule → run → monitor → drawer, form + approval dialogs, a run taken over from Needs you, Build with AI, quick add / drag-to-connect / undo, Python test, the scheduler starting a due flow.
+- The page was tested in headless Chromium with a fake host (the APEX gateway on SQLite): tables created, template → save → schedule → run → monitor → drawer, form + approval dialogs, a run taken over from Needs you, Build with AI, quick add / drag-to-connect / undo, Python test, the scheduler starting a due flow; hide / show of the run log (kept after a reload, not reopened by a run), the formatted output of the Python template (Markdown, tables, chart, step results, raw view), the reader with .html / .md through the Save dialog, the inspector Output tab, the monitor drawer reading the output back from APEX, and the cleaning of unsafe HTML.

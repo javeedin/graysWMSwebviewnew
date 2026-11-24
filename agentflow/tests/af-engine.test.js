@@ -233,6 +233,17 @@ test('catalog: every type has a default, ports and fields', () => {
     ok(AFC.aiCatalog().split('\n').length === Object.keys(AFC.TYPES).length, 'AI catalogue lists every type');
 });
 
+test('md2html: code fences, quotes, rules, task lists (formatted output)', () => {
+    const h = AFE.md2html('Intro\n```python\nprint("<b>")\n**not bold**\n```\n> a quote\n> line 2\n\n---\n- [ ] todo\n- [x] done\n* * *\nEnd');
+    ok(/<pre[^>]*><code>print\(&quot;&lt;b&gt;&quot;\)\n\*\*not bold\*\*<\/code><\/pre>/.test(h), 'fence kept as written, escaped, not read as Markdown');
+    ok(/<blockquote[^>]*>a quote<br>line 2<\/blockquote>/.test(h), 'consecutive > lines = one quote');
+    eq((h.match(/<hr/g) || []).length, 2, '--- and * * * are rules');
+    ok(h.indexOf('☐ todo') > 0 && h.indexOf('☑ done') > 0, 'task list boxes');
+    ok(/<p[^>]*>End<\/p>/.test(h), 'text after the blocks still a paragraph');
+    const u = AFE.md2html('```\nnever closed\n# still code');
+    ok(u.indexOf('# still code') > 0 && u.indexOf('<h2') < 0, 'an unclosed fence runs to the end');
+});
+
 test('templates: every starter flow is valid, laid out left to right', () => {
     global.window = global;
     require('../af-templates.js');

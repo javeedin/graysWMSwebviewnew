@@ -302,6 +302,8 @@
         var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName), mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
         if (mod && k === 's') { e.preventDefault(); AF.save(); return; }
         if (mod && k === 'enter') { e.preventDefault(); AF.run(); return; }
+        if (mod && (e.code === 'Backquote' || k === '`')) { e.preventDefault(); AF.setConsoleMin(!AF.conMin()); return; }
+        if (mod && e.shiftKey && k === 'o') { e.preventDefault(); AF.openOutput(); return; }
         if (typing || !AF.flow) return;
         if (k === 'delete' || k === 'backspace') { e.preventDefault(); if (cv.selEdge) AF.deleteEdge(cv.selEdge); else AF.deleteNodes(cv.sel.slice()); }
         else if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); AF.restore(AF.undo, AF.redo); }
@@ -372,6 +374,8 @@
             '<button class="iconbtn" id="tb-tidy" title="Tidy up — arrange left to right"><i class="fas fa-wand-magic"></i></button><button class="iconbtn" id="tb-fit" title="Fit (F)"><i class="fas fa-expand"></i></button><span class="sep"></span>' +
             '<button class="btn ghost issues-btn" id="tb-issues" title="Problems"></button>' +
             '<button class="btn ghost" id="tb-sched" title="' + esc(f.schedOn ? E.sched.describe(f.sched) + ' · next ' + (f.nextRun || '') : 'Schedule this flow') + '"><i class="fas fa-clock" style="color:' + (f.schedOn ? '#7c3aed' : '#94a3b8') + '"></i> <span class="clip">' + esc(f.schedOn ? E.sched.describe(f.sched) : f.pendingSched ? 'Schedule after save' : 'Schedule') + '</span></button>' +
+            '<span class="sep"></span><button class="btn ghost tb-tog' + (AF.conMin() ? '' : ' on') + '" id="tb-log" title="Show / hide the run log (Ctrl+`)"><i class="fas fa-list"></i> Run log <i class="fas fa-chevron-' + (AF.conMin() ? 'up' : 'down') + ' chev"></i></button>' +
+            '<button class="btn ghost" id="tb-out" title="See the output of the last run, formatted (Ctrl+Shift+O)"></button>' +
             '<span style="flex:1"></span>' +
             '<button class="btn ai" id="tb-ai" title="Ask Claude to change or extend this flow"><i class="fas fa-wand-magic-sparkles"></i> Change with AI</button>' +
             '<button class="iconbtn" id="tb-more" title="More"><i class="fas fa-ellipsis"></i></button>' +
@@ -384,7 +388,10 @@
         U.$('#tb-redo').onclick = function () { AF.restore(AF.redo, AF.undo); };
         U.$('#tb-tidy').onclick = AF.tidy;
         U.$('#tb-fit').onclick = function () { cv.fit(1); };
-        U.$('#tb-issues').onclick = function () { AF.showConsole('issues'); };
+        U.$('#tb-issues').onclick = function () { AF.showConsole('issues', true); };
+        U.$('#tb-log').onclick = function () { AF.setConsoleMin(!AF.conMin()); };
+        U.$('#tb-out').onclick = function () { AF.openOutput(); };
+        AF.paintOutFlags();
         U.$('#tb-sched').onclick = function () { if (f.isNew) { U.toast('Save the flow first, then schedule it.', 'warn'); return; } window.AFM.schedDialog(f.key); };
         U.$('#tb-ai').onclick = function () { window.AFAI.build(true); };
         U.$('#tb-more').onclick = function (e) {
@@ -595,9 +602,11 @@
             (st.ms != null ? '<span class="k">Time</span><span>' + R.fmtMs(st.ms) + (st.count > 1 ? ' · ran ' + st.count + '×' : '') + '</span>' : '') + (st.branch && st.branch !== 'out' ? '<span class="k">Road taken</span><span><b>' + esc(st.branch) + '</b></span>' : '') + '</div>' +
             (st.err ? '<div class="note-err" style="margin:0 0 10px">' + esc(st.err) + '</div>' : '') +
             (st.sub && st.sub.length ? '<div class="fld"><label>Agent steps</label><div class="out-box" style="max-height:200px">' + st.sub.map(function (s) { return (s.ok ? '✓ ' : '✗ ') + s.tool + ': ' + esc(s.input) + '\n   ↳ ' + esc(s.out); }).join('\n') + '</div></div>' : '') +
-            (val !== undefined ? '<div class="fld"><label>{' + esc(c.outputVar) + '}' + (Array.isArray(val) ? ' — ' + val.length + ' item(s)' : '') + '</label>' + (Array.isArray(val) && val.length && typeof val[0] === 'object' ? '<div style="max-height:300px;overflow:auto;border:1px solid #eef0f6;border-radius:8px">' + U.table(val, 50) + '</div>' : '<div class="out-box json">' + U.json(val) + '</div>') + '</div>'
-                : st.out ? '<div class="fld"><label>Output</label><div class="out-box">' + esc(st.out) + '</div></div>' : '') +
-            (val && val.image ? '<img src="' + esc(val.image) + '" style="max-width:100%;border-radius:8px;border:1px solid #eef0f6;margin-top:6px">' : '');
+            (val !== undefined ? '<div class="fld"><label>{' + esc(c.outputVar) + '}' + (Array.isArray(val) ? ' — ' + val.length + ' item(s)' : '') + '<span class="fx"><button id="o-big" title="Open it large — copy, download, print"><i class="fas fa-up-right-and-down-left-from-center"></i> Open</button></span></label>' +
+                '<div class="out-fmt" id="o-fmt">' + U.fmtValue(val) + '</div><details class="raw-d"><summary>Raw value</summary><div class="out-box json">' + U.json(val) + '</div></details></div>'
+                : st.out ? '<div class="fld"><label>Output</label><div class="out-box">' + esc(st.out) + '</div></div>' : '');
+        U.wireLinks(U.$('#o-fmt'));
+        var big = U.$('#o-big'); if (big) big.onclick = function () { var t = C.TYPES[n.type] || {}; U.outputViewer({ title: n.title, sub: (AF.flow && AF.flow.name || '') + ' · {' + c.outputVar + '}', value: val, valueTitle: n.title, valueIcon: t.icon, valueColor: t.color, valueName: c.outputVar }); };
     };
     AF.edgeInspector = function (box) {
         var e = AF.flow.edges.filter(function (x) { return x.id === cv.selEdge; })[0]; if (!e) { cv.selEdge = null; return AF.renderInspector(); }
@@ -685,8 +694,8 @@
         AF.tab = 'output';
     };
     AF.watchRun = function (run, keepOthers) {
-        AF.watch = run; AF.watchKeep = !!keepOthers;
-        AF.showConsole('log');
+        AF.watch = run; AF.watchKeep = !!keepOthers; AF.outNew = false;
+        AF.showConsole(run.done && AF.hasOutput(run) ? 'output' : 'log');
         AF.paintRun(); AF.toolbar();
     };
     var raf = 0;
@@ -698,7 +707,9 @@
         if (!run || run !== AF.watch) return;
         if (!raf) raf = requestAnimationFrame(function () { raf = 0; AF.paintRun(); if (AF.con === 'log' || AF.con === 'vars') AF.renderConsole(); });
         if (ev && ev.type === 'run-end') {
-            AF.lastCtx = run.ctx || AF.lastCtx; AF.toolbar(); AF.renderInspector(true);
+            AF.lastCtx = run.ctx || AF.lastCtx;
+            if (run.status === 'OK' && AF.hasOutput(run)) { AF.outNew = AF.conMin() || AF.con !== 'output'; AF.con = 'output'; }
+            AF.toolbar(); AF.renderInspector(true); AF.renderConsole();
             var r = run.result || {};
             if (run.status === 'OK') U.toast('“' + run.flowName + '” finished in ' + R.fmtMs(run.ms || 0) + (run.cost ? ' · AI $' + run.cost.toFixed(4) : ''), 'ok');
             else if (run.status === 'FAILED') U.toast('“' + run.flowName + '” failed: ' + (r.error || ''), 'err');
@@ -708,19 +719,21 @@
     };
     AF.paintRun = function () {
         var run = AF.watch, cvEl = U.$('#cv'), bar = cvEl.querySelector('.runbar');
-        if (!run || (AF.flow && run.flowKey !== (AF.flow.key || '(unsaved)') && !AF.watchKeep && run.trigger !== 'TEST')) { cv.setRun(null); if (bar) bar.remove(); return; }
+        if (!run || (AF.flow && run.flowKey !== (AF.flow.key || '(unsaved)') && !AF.watchKeep && run.trigger !== 'TEST')) { cv.setRun(null); if (bar) bar.remove(); AF.paintConSum(); return; }
         run.live = !run.done;
         cv.setRun(run);
         if (!bar) { bar = document.createElement('div'); bar.className = 'runbar'; cvEl.appendChild(bar); }
         var cur = run.node ? (AF.node(run.node) || {}).title : '', secs = Math.round((Date.now() - run.startedAt.getTime()) / 1000);
         bar.innerHTML = run.done
-            ? U.statusPill(run.status) + '<span>' + R.fmtMs(run.ms || 0) + ' · ' + run.steps + ' steps' + (run.cost ? ' · AI $' + run.cost.toFixed(4) : '') + '</span><button class="btn sm" id="rb-clear">Clear</button>' + (run.recorded ? '<button class="btn sm" id="rb-mon">Details</button>' : '')
+            ? U.statusPill(run.status) + '<span>' + R.fmtMs(run.ms || 0) + ' · ' + run.steps + ' steps' + (run.cost ? ' · AI $' + run.cost.toFixed(4) : '') + '</span>' + (AF.hasOutput(run) ? '<button class="btn sm pri" id="rb-out" title="The output of this run, formatted"><i class="fas fa-file-lines"></i> Output</button>' : '') + '<button class="btn sm" id="rb-clear">Clear</button>' + (run.recorded ? '<button class="btn sm" id="rb-mon">Details</button>' : '')
             : (run.status === 'WAITING' ? '<i class="fas fa-hand" style="color:#d97706"></i> Waiting for a person' + (run.waiting ? ': ' + esc(run.waiting.task.title) : '') + '<button class="btn sm pri" id="rb-ans">Answer</button>' : '<i class="fas fa-circle-notch fa-spin spin"></i> Running · step ' + run.steps + (cur ? ' · ' + esc(cur) : '') + ' · ' + secs + ' s') + '<button class="btn sm stop" id="rb-stop"><i class="fas fa-stop"></i> Stop</button>';
         var b;
-        if ((b = bar.querySelector('#rb-clear'))) b.onclick = function () { AF.watch = null; cv.setRun(null); bar.remove(); AF.toolbar(); };
+        if ((b = bar.querySelector('#rb-clear'))) b.onclick = function () { AF.watch = null; AF.outNew = false; cv.setRun(null); bar.remove(); AF.toolbar(); AF.renderConsole(); };
         if ((b = bar.querySelector('#rb-mon'))) b.onclick = function () { window.AFM.runDrawer(run.key); };
+        if ((b = bar.querySelector('#rb-out'))) b.onclick = function () { AF.openOutput(); };
         if ((b = bar.querySelector('#rb-stop'))) b.onclick = function () { R.cancel(run.key); };
         if ((b = bar.querySelector('#rb-ans'))) b.onclick = function () { if (run.waiting) window.AFM.taskDialog(run.waiting.task, run); };
+        AF.paintConSum();
         if (!run.done && !AF.tick) AF.tick = setInterval(function () { if (!AF.watch || AF.watch.done) { clearInterval(AF.tick); AF.tick = null; return; } AF.paintRun(); }, 1000);
     };
     /** Shows a stored run on the canvas (from the monitor). */
@@ -728,7 +741,7 @@
         var go = !AF.flow || AF.flow.key !== meta.flowKey ? AF.open(meta.flowKey) : Promise.resolve();
         return Promise.resolve(go).then(function () {
             if (!AF.flow || AF.flow.key !== meta.flowKey) return;
-            var run = { key: meta.key, flowKey: meta.flowKey, flowName: meta.flowName, status: meta.status, done: true, steps: meta.steps, ms: meta.ms, cost: meta.cost, nodeState: {}, hotEdges: {}, logs: [], startedAt: new Date(String(meta.started).replace(' ', 'T')), recorded: true, ctx: meta.state && meta.state.ctx };
+            var run = { key: meta.key, flowKey: meta.flowKey, flowName: meta.flowName, status: meta.status, done: true, steps: meta.steps, ms: meta.ms, cost: meta.cost, nodeState: {}, hotEdges: {}, logs: [], startedAt: new Date(String(meta.started).replace(' ', 'T')), recorded: true, ctx: meta.state && meta.state.ctx, storedOutput: meta.state && meta.state.output !== undefined ? meta.state.output : (meta.output || undefined) };
             var seen = {}; (meta.trace || []).forEach(function (s) { var ns = run.nodeState[s.node] = run.nodeState[s.node] || {}; ns.status = s.status; ns.ms = s.ms; ns.branch = s.branch; ns.out = s.out; ns.err = s.err; ns.count = (ns.count || 0) + 1; ns.sub = s.sub; seen[s.node] = true; run.logs.push({ t: (s.at || '').slice(11), kind: s.status === 'ok' ? 'ok' : s.status === 'skipped' ? 'skip' : 'err', text: (s.title || s.node) + (s.status === 'ok' ? ' ✓' + (s.branch && s.branch !== 'out' ? ' → ' + s.branch : '') : ' ' + s.status + (s.err ? ': ' + s.err : '')) + (s.ms != null ? ' (' + s.ms + ' ms)' : ''), node: s.node }); });
             (meta.trace || []).forEach(function (s) { if (!s.branch) return; AF.flow.edges.forEach(function (e) { if (e.from === s.node && e.branch === s.branch && seen[e.to]) run.hotEdges[e.id] = 1; }); });
             if (meta.state && meta.state.ctx) AF.lastCtx = meta.state.ctx;
@@ -737,28 +750,127 @@
     };
 
     // ── console ─────────────────────────────────────────────────────────────
+    // Run log / Output / Variables / Problems. Hide / Show is remembered on this PC (af.con.min); a run never opens a log the
+    // person hid — the canvas shows the progress and the Output button the result.
+    AF.conMin = function () { try { return localStorage.getItem('af.con.min') === '1'; } catch (e) { return false; } };
+    AF.setConsoleMin = function (min) {
+        try { localStorage.setItem('af.con.min', min ? '1' : '0'); } catch (e) { }
+        var con = U.$('#con'); if (!con) return;
+        con.classList.toggle('min', !!min);
+        var b = U.$('#con-min'); if (b) b.innerHTML = min ? '<i class="fas fa-chevron-up"></i> Show' : '<i class="fas fa-chevron-down"></i> Hide';
+        if (b) b.title = (min ? 'Show' : 'Hide') + ' the run log (Ctrl+`)';
+        var t = U.$('#tb-log'); if (t) { t.classList.toggle('on', !min); var ch = t.querySelector('.chev'); if (ch) ch.className = 'fas fa-chevron-' + (min ? 'up' : 'down') + ' chev'; }
+        if (!min) { if (AF.con === 'output') AF.outNew = false; AF.renderConsole(); AF.paintOutFlags(); }
+        AF.paintConSum();
+        setTimeout(function () { cv.drawMini(); }, 0);
+    };
     AF.console = function () {
         var con = U.$('#con'), h = 210; try { h = +localStorage.getItem('af.con.h') || 210; } catch (e) { }
         con.style.height = h + 'px';
-        con.innerHTML = '<div class="resize"></div><div class="con-head">' + [['log', 'Run log', 'list'], ['vars', 'Variables', 'cube'], ['issues', 'Problems', 'circle-exclamation']].map(function (t) { return '<button class="t" data-c="' + t[0] + '">' + U.icon(t[2]) + ' ' + t[1] + '</button>'; }).join('') +
-            '<span class="sp"></span><button class="iconbtn" id="con-copy" title="Copy"><i class="fas fa-copy"></i></button><button class="iconbtn" id="con-min" title="Hide / show"><i class="fas fa-chevron-down"></i></button></div><div class="con-body" id="con-body"></div>';
-        U.$$('.con-head .t', con).forEach(function (b) { b.onclick = function () { AF.showConsole(b.getAttribute('data-c')); }; });
-        U.$('#con-min').onclick = function () { con.classList.toggle('min'); this.innerHTML = con.classList.contains('min') ? '<i class="fas fa-chevron-up"></i>' : '<i class="fas fa-chevron-down"></i>'; setTimeout(function () { cv.drawMini(); }, 0); };
-        U.$('#con-copy').onclick = function () { var t = U.$('#con-body').innerText; if (navigator.clipboard) navigator.clipboard.writeText(t); U.toast('Copied', 'ok', 1200); };
+        con.innerHTML = '<div class="resize"></div><div class="con-head" title="">' + [['log', 'Run log', 'list'], ['output', 'Output', 'file-lines'], ['vars', 'Variables', 'cube'], ['issues', 'Problems', 'circle-exclamation']].map(function (t) { return '<button class="t" data-c="' + t[0] + '">' + U.icon(t[2]) + ' ' + t[1] + (t[0] === 'output' ? '<span class="newdot"></span>' : '') + '</button>'; }).join('') +
+            '<span class="sp" id="con-sum"></span><button class="iconbtn" id="con-pop" title="Open the output in a large reader (Ctrl+Shift+O)"><i class="fas fa-up-right-and-down-left-from-center"></i></button><button class="iconbtn" id="con-copy" title="Copy"><i class="fas fa-copy"></i></button><button class="con-tog" id="con-min"></button></div><div class="con-body" id="con-body"></div>';
+        U.$$('.con-head .t', con).forEach(function (b) { b.onclick = function () { AF.showConsole(b.getAttribute('data-c'), true); }; });
+        U.$('#con-min').onclick = function (e) { e.stopPropagation(); AF.setConsoleMin(!con.classList.contains('min')); };
+        // a click on the empty part of the bar (or the run summary) hides / shows it too
+        con.querySelector('.con-head').addEventListener('click', function (e) { if (e.target === e.currentTarget || e.target.id === 'con-sum' || e.target.closest('#con-sum')) AF.setConsoleMin(!con.classList.contains('min')); });
+        U.$('#con-pop').onclick = function () { AF.openOutput(); };
+        U.$('#con-copy').onclick = function () {
+            if (AF.con === 'output') { var d = AF.outData(); if (d) { U.copyRich(U.fmtValue(d.value), U.textValue(d.value)); return; } }
+            var t = U.$('#con-body').innerText; if (navigator.clipboard) navigator.clipboard.writeText(t); U.toast('Copied', 'ok', 1200);
+        };
         con.querySelector('.resize').addEventListener('mousedown', function (e) {
-            var y0 = e.clientY, h0 = con.offsetHeight; e.preventDefault();
-            var mv = function (ev) { var nh = Math.max(80, Math.min(innerHeight - 260, h0 - (ev.clientY - y0))); con.style.height = nh + 'px'; con.classList.remove('min'); };
+            var y0 = e.clientY, h0 = con.classList.contains('min') ? 34 : con.offsetHeight; e.preventDefault();
+            var mv = function (ev) { var nh = Math.max(80, Math.min(innerHeight - 260, h0 - (ev.clientY - y0))); con.style.height = nh + 'px'; if (con.classList.contains('min')) AF.setConsoleMin(false); };
             var up = function () { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); try { localStorage.setItem('af.con.h', con.offsetHeight); } catch (er) { } cv.drawMini(); };
             document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
         });
-        U.$('#con-body').addEventListener('click', function (e) { var ln = e.target.closest('[data-node]'); if (ln && AF.node(ln.getAttribute('data-node'))) { cv.select([ln.getAttribute('data-node')]); cv.center(ln.getAttribute('data-node')); } });
+        var body = U.$('#con-body'); U.wireLinks(body);
+        body.addEventListener('click', function (e) {
+            var ob = e.target.closest('[data-out]'); if (ob) { var a = ob.getAttribute('data-out'); if (a === 'fmt' || a === 'raw') { AF.outMode = a; AF.renderConsole(); } else if (a === 'open') AF.openOutput(); else if (a === 'tab') { e.preventDefault(); AF.showConsole('output', true); } else if (a === 'copy') { var d = AF.outData(); if (d) U.copyRich(U.fmtValue(d.value), U.textValue(d.value)); } return; }
+            if (e.target.closest('.out-step')) return;
+            var ln = e.target.closest('[data-node]'); if (ln && AF.node(ln.getAttribute('data-node'))) { cv.select([ln.getAttribute('data-node')]); cv.center(ln.getAttribute('data-node')); }
+        });
+        con.classList.toggle('min', AF.conMin());
+        AF.setConsoleMin(AF.conMin());
         AF.renderConsole();
     };
-    AF.showConsole = function (tab) { AF.con = tab; U.$('#con').classList.remove('min'); AF.renderConsole(); };
+    /** tab: log | output | vars | issues. force = the person asked for it (opens a hidden log). */
+    AF.showConsole = function (tab, force) {
+        AF.con = tab;
+        if (force && AF.conMin()) { AF.setConsoleMin(false); return; }
+        if (tab === 'output' && !AF.conMin()) AF.outNew = false;
+        AF.renderConsole(); AF.paintOutFlags();
+    };
+    /** One line on the console bar: how the last run went (shown most clearly while the log is hidden). */
+    AF.paintConSum = function () {
+        var el = U.$('#con-sum'); if (!el) return;
+        var run = AF.watch;
+        if (!run) { el.innerHTML = AF.conMin() ? '<span class="cs-hint">Run log hidden — click to show</span>' : ''; return; }
+        var secs = run.done ? R.fmtMs(run.ms || 0) : Math.round((Date.now() - run.startedAt.getTime()) / 1000) + ' s', cur = run.node ? (AF.node(run.node) || {}).title : '';
+        var ic = run.done ? ({ OK: '<i class="fas fa-circle-check" style="color:#4ade80"></i>', FAILED: '<i class="fas fa-circle-xmark" style="color:#f87171"></i>', WAITING: '<i class="fas fa-hand" style="color:#fbbf24"></i>', CANCELLED: '<i class="fas fa-ban" style="color:#94a3b8"></i>' }[run.status] || '<i class="fas fa-circle" style="color:#94a3b8"></i>') : run.status === 'WAITING' ? '<i class="fas fa-hand" style="color:#fbbf24"></i>' : '<i class="fas fa-circle-notch fa-spin" style="color:#a78bfa"></i>';
+        var word = run.done ? ({ OK: 'Succeeded', FAILED: 'Failed', WAITING: 'Waiting for a person', CANCELLED: 'Stopped' }[run.status] || run.status) : run.status === 'WAITING' ? 'Waiting for a person' : 'Running' + (cur ? ' · ' + cur : '');
+        var last = run.logs && run.logs.length ? run.logs[run.logs.length - 1].text : '';
+        el.innerHTML = '<span class="cs">' + ic + ' <b>' + esc(word) + '</b> · ' + esc(secs) + ' · ' + (run.steps || 0) + ' steps' + (AF.conMin() && last ? '<span class="cs-last"> — ' + esc(last) + '</span>' : '') + '</span>';
+    };
+    AF.paintOutFlags = function () {
+        var on = !!AF.outNew;
+        U.$$('.con-head .t[data-c="output"]').forEach(function (b) { b.classList.toggle('fresh', on); });
+        var t = U.$('#tb-out');
+        if (t) { var has = AF.hasOutput(); t.disabled = !has; t.innerHTML = '<i class="fas fa-file-lines" style="color:' + (has ? '#7c3aed' : '#94a3b8') + '"></i> Output' + (on ? '<span class="newdot"></span>' : ''); }
+        var pop = U.$('#con-pop'); if (pop) pop.style.display = AF.con === 'output' && AF.hasOutput() ? '' : 'none';
+    };
+
+    // ── output (formatted) ─────────────────────────────────────────────────
+    /** The final output of the run on screen (End node / the stored run) and every step's saved variable, in the order they ran. */
+    AF.outData = function (run) {
+        run = run || AF.watch; if (!run) return null;
+        var value = run.result ? run.result.output : run.storedOutput, ctx = run.ctx || (run.done ? AF.lastCtx : null) || {}, steps = [], seen = {};
+        Object.keys(run.nodeState || {}).forEach(function (id) {
+            var n = AF.node(id), c = n && n.config, ns = run.nodeState[id];
+            if (!n || !c || !c.outputVar || seen[c.outputVar] || !ns || ns.status === 'skipped') return;
+            var v = ctx[c.outputVar]; if (v === undefined) return;
+            seen[c.outputVar] = 1; var t = C.TYPES[n.type] || {};
+            steps.push({ node: id, title: n.title, icon: t.icon, color: t.color, name: c.outputVar, value: v });
+        });
+        if (value === undefined && !steps.length) return null;
+        return { value: value, steps: steps, title: (AF.flow && AF.flow.name) || run.flowName || 'Output', sub: (run.flowName || '') + ' · ' + R.fmtMs(run.ms || 0) + ' · ' + (run.steps || 0) + ' steps · ' + U.when(AF.stamp(run.startedAt)) };
+    };
+    AF.stamp = function (d) { try { return E.ymd(d) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); } catch (e) { return ''; } };
+    AF.hasOutput = function (run) { run = run || AF.watch; return !!(run && run.done && AF.outData(run)); };
+    AF.openOutput = function () {
+        var d = AF.outData();
+        if (!d || !AF.watch || !AF.watch.done) { U.toast(AF.watch && !AF.watch.done ? 'The run is still going — the output shows when it ends.' : 'Run the flow first — its output shows here, formatted.', 'warn'); return; }
+        AF.outNew = false; AF.paintOutFlags();
+        U.outputViewer({ title: d.title, sub: d.sub, value: d.value, steps: d.steps });
+    };
+    AF.renderOutput = function (body) {
+        var run = AF.watch;
+        if (!run) { body.innerHTML = '<div class="out-empty">Press <b>Run</b> — the result of the flow shows here, formatted: text and Markdown as a document, lists of rows as tables, the Python chart as a picture.</div>'; return; }
+        if (!run.done) { body.innerHTML = '<div class="out-empty"><i class="fas fa-circle-notch fa-spin"></i> The run is still going — its output shows here when it ends.</div>'; return; }
+        var d = AF.outData(run);
+        if (!d) { body.innerHTML = '<div class="out-empty">This run has no output. Give the <b>End</b> node an output (e.g. <code>{reply}</code>), or let steps save their result in a variable.</div>'; return; }
+        var mode = AF.outMode || 'fmt';
+        body.innerHTML = '<div class="out-top"><b><i class="fas fa-flag-checkered"></i> Final output</b>' + (d.value === undefined ? '<span class="faint">— not set (no End output)</span>' : '') +
+            '<span class="sp"></span><div class="seg sm"><button data-out="fmt" class="' + (mode === 'fmt' ? 'on' : '') + '">Formatted</button><button data-out="raw" class="' + (mode === 'raw' ? 'on' : '') + '">Raw</button></div>' +
+            '<button class="btn sm" data-out="copy" title="Copy with formatting"><i class="fas fa-copy"></i> Copy</button><button class="btn sm pri" data-out="open"><i class="fas fa-up-right-and-down-left-from-center"></i> Open</button></div>' +
+            (d.value === undefined ? '' : '<div class="out-doc">' + (mode === 'fmt' ? U.fmtValue(d.value) : '<pre class="fv-pre raw">' + esc(U.textValue(d.value)) + '</pre>') + '</div>') +
+            (d.steps.length ? '<div class="out-steps-h">Each step\'s result <span class="faint">(' + d.steps.length + ')</span></div>' + d.steps.map(function (s, i) {
+                return '<details class="out-step" data-i="' + i + '"' + (d.value === undefined && i === d.steps.length - 1 ? ' open' : '') + '><summary><span class="ic" style="background:' + (s.color || '#64748b') + '">' + U.icon(s.icon || 'cube') + '</span><b>' + esc(s.title) + '</b> <code>{' + esc(s.name) + '}</code><span class="pv">' + esc(E.preview(s.value, 120)) + '</span><a href="#" class="go" data-node="' + esc(s.node) + '" title="Show this node">node →</a></summary><div class="out-step-b"></div></details>';
+            }).join('') : '');
+        var fill = function (det) { var b = det.querySelector('.out-step-b'); if (b && !b.innerHTML) { var s = d.steps[+det.getAttribute('data-i')]; b.innerHTML = mode === 'fmt' ? U.fmtValue(s.value) : '<pre class="fv-pre raw">' + esc(U.textValue(s.value)) + '</pre>'; } };
+        U.$$('.out-step', body).forEach(function (det) {
+            if (det.open) fill(det);
+            det.addEventListener('toggle', function () { if (det.open) fill(det); });
+            var go = det.querySelector('.go'); go.onclick = function (e) { e.preventDefault(); e.stopPropagation(); var id = go.getAttribute('data-node'); if (AF.node(id)) { cv.select([id]); cv.center(id); AF.tab = 'output'; AF.renderInspector(); } };
+        });
+    };
     AF.renderConsole = function () {
         U.$$('.con-head .t').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-c') === AF.con); });
         var body = U.$('#con-body'); if (!body) return;
+        body.classList.toggle('paper', AF.con === 'output');
+        AF.paintOutFlags(); AF.paintConSum();
         var run = AF.watch;
+        if (AF.con === 'output') { AF.renderOutput(body); return; }
         if (AF.con === 'issues') {
             body.innerHTML = AF.issues.length ? AF.issues.map(function (i) { return '<div class="issue" data-node="' + esc(i.node || '') + '"><i class="fas fa-' + (i.level === 'error' ? 'circle-exclamation error' : i.level === 'warn' ? 'triangle-exclamation warn' : 'circle-info info') + '"></i><span>' + esc(i.msg) + '</span></div>'; }).join('') : '<div class="issue"><i class="fas fa-circle-check" style="color:#4ade80"></i><span>No problems found.</span></div>';
             return;
@@ -770,7 +882,8 @@
         }
         if (!run) { body.innerHTML = '<span style="color:#64748b">Press Run — every step, tool call and decision shows here live.</span>'; return; }
         var atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 30;
-        body.innerHTML = run.logs.map(function (l) { return '<div class="ln ' + l.kind + '"' + (l.node ? ' data-node="' + esc(l.node) + '"' : '') + '><span class="tm">' + esc(l.t) + '</span>' + esc(l.text) + '</div>'; }).join('');
+        body.innerHTML = run.logs.map(function (l) { return '<div class="ln ' + l.kind + '"' + (l.node ? ' data-node="' + esc(l.node) + '"' : '') + '><span class="tm">' + esc(l.t) + '</span>' + esc(l.text) + '</div>'; }).join('') +
+            (run.done && AF.hasOutput(run) ? '<div class="ln done" style="margin-top:4px"><a href="#" data-out="tab" class="out-link"><i class="fas fa-file-lines"></i> See the output formatted</a></div>' : '');
         if (atBottom) body.scrollTop = body.scrollHeight;
     };
 
