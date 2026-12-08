@@ -392,8 +392,8 @@ def find(lines, cm, dense, ctx, cfg):
                 cs["SUBSTITUTION"] = 0.5
                 ev.append(f"bought {money(max(same, key=lambda x: x[1])[1])} more of {inum.get(sub_item, sub_item)} (same profit centre)")
         if "INACTIVE" in cs:          # the whole customer stopped: that explains the item better than the item's market
-            for k in ("LIFECYCLE", "SEASONAL", "SUBSTITUTION"):
-                if k in cs:
+            for k in ("LIFECYCLE", "SEASONAL", "SUBSTITUTION") + (("CANCEL",) if stopped else ()):
+                if k in cs:       # nothing ordered at all in the last month: the few cancelled lines before it are a symptom
                     cs[k] *= 0.5
         if not cs:
             cs["UNKNOWN"] = 1.0

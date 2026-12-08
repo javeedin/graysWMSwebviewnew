@@ -1,4 +1,5 @@
 """End-to-end tests on the demo data: every planted problem must come out with the right cause and evidence."""
+import datetime
 import json
 import os
 import subprocess
@@ -14,9 +15,31 @@ from sales_intel import build, prep, synth  # noqa: E402
 from sales_intel.settings import merge  # noqa: E402
 from sales_intel.simulate import run as simulate  # noqa: E402
 
+FIXED_TODAY = datetime.date(2026, 12, 8)
+
+
+class _FixedDate(datetime.date):
+    """The demo data and the analysis window follow today's date; the tests pin it so every day gives the same data."""
+
+    @classmethod
+    def today(cls):
+        return FIXED_TODAY
+
+
+@pytest.fixture(scope="module", autouse=True)
+def fixed_today():
+    from sales_intel import engine, util
+    mods = [m for m in (synth, engine, util) if hasattr(m, "date")]
+    saved = [(m, m.date) for m in mods]
+    for m in mods:
+        m.date = _FixedDate
+    yield
+    for m, d in saved:
+        m.date = d
+
 
 @pytest.fixture(scope="module")
-def built(tmp_path_factory):
+def built(tmp_path_factory, fixed_today):
     root = str(tmp_path_factory.mktemp("sl"))
     synth.generate(root, months=30, seed=7)
     out = build.run(root, quiet=True)
