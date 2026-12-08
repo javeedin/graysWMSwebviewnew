@@ -164,14 +164,18 @@ def generate(root, months=30, seed=7, pod="DEMO"):
         some.append(dict(some[0]))
 
     manifest = {"pod": pod, "kind": "demo", "months": {}}
+    by_date = {mk: [] for mk in month_list}      # Fusion counts a month by the lines' ordered date (a return can fall in the next month)
+    for rows in lines_by_month.values():
+        for r in rows:
+            by_date.setdefault(int(r["ORDERED_DATE"][:7].replace("-", "")), []).append(r)
     for mk, rows in lines_by_month.items():
         with open(os.path.join(raw, "lines", f"{mk}.jsonl"), "w", encoding="utf-8") as f:
             for r in rows:
                 f.write(json.dumps(r) + "\n")
-        kept = [r for r in rows]
+        kept = by_date.get(mk, [])
         qty = sum(float(r["ORDERED_QTY"] or 0) for r in kept)
         amt = sum(float(r["EXTENDED_AMOUNT"] or 0) for r in kept)
-        manifest["months"][str(mk)] = {"rows": len(rows), "fusionRows": len(rows) - (1 if mk == L2 else 0), "fusionQty": round(qty, 2),
+        manifest["months"][str(mk)] = {"rows": len(rows), "fusionRows": len(kept) - (1 if mk == L2 else 0), "fusionQty": round(qty, 2),
                                        "fusionAmount": round(amt, 2), "readAt": str(today), "alt": 0}
 
     def dump(name, rows):
