@@ -2694,6 +2694,7 @@ navPanel.Controls.Add(wmsDevButton);
                     {
                         action = "restResponse",
                         requestId = requestId,
+                        statusCode = reply.Status,
                         data = FusionRestErrorData(reply, message.FullUrl)
                     };
                     wv.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(httpErrorMessage));
@@ -2704,6 +2705,7 @@ navPanel.Controls.Add(wmsDevButton);
                 {
                     action = "restResponse",
                     requestId = requestId,
+                    statusCode = reply.Status,
                     data = reply.Content
                 };
 
@@ -2842,6 +2844,7 @@ navPanel.Controls.Add(wmsDevButton);
                     {
                         action = "restResponse",
                         requestId = requestId,
+                        statusCode = reply.Status,
                         data = FusionRestErrorData(reply, message.FullUrl)
                     };
                     wv.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(httpErrorMessage));
@@ -2852,6 +2855,7 @@ navPanel.Controls.Add(wmsDevButton);
                 {
                     action = "restResponse",
                     requestId = requestId,
+                    statusCode = reply.Status,
                     data = reply.Content
                 };
 
@@ -2965,12 +2969,12 @@ navPanel.Controls.Add(wmsDevButton);
 
                     if (!reply.Ok)
                     {
-                        return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, data = FusionRestErrorData(reply, message.FullUrl) });
+                        return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, statusCode = reply.Status, data = FusionRestErrorData(reply, message.FullUrl) });
                     }
 
                     System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] Response length: {reply.Content.Length}");
                     System.Diagnostics.Debug.WriteLine($"[ORACLE FUSION GET] ========================================");
-                    return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, data = reply.Content });
+                    return JsonSerializer.Serialize(new { action = "restResponse", requestId = requestId, statusCode = reply.Status, data = reply.Content });
                 }).ConfigureAwait(false);
 
                 // Back on UI thread (via PostWebViewMessage InvokeRequired check)

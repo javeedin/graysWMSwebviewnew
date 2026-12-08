@@ -128,7 +128,7 @@ function sendMessageToCSharp(message, callback, timeoutMs = 120000, showIndicato
     }, timeoutMs);
 
     // Wrap callback to clear timeout when response arrives
-    window.pendingRequests[requestId] = function(error, response) {
+    window.pendingRequests[requestId] = function(error, response, statusCode) {
         clearTimeout(timeoutId);
         const elapsed = Date.now() - startTime;
         console.log('[JS] ⏱️ Response received in', elapsed, 'ms for:', requestId);
@@ -138,7 +138,7 @@ function sendMessageToCSharp(message, callback, timeoutMs = 120000, showIndicato
             window.hideProcessingIndicator(requestId);
         }
 
-        callback(error, response);
+        callback(error, response, statusCode);
     };
 
     if (window.chrome?.webview) {
