@@ -202,12 +202,14 @@
             const versions = clRank(items).filter(r => clRowKeys(r).length).map(row => ({ row, ref: clIsRef(row), read: null, hits: null, n: null }));
             if (!versions.length) continue;
             let pick = versions[0], cache = null;
-            // several versions: the one whose lines hold the ticked lines is the order to change
-            // (a reference copy has lines of its own ids, so cancelling "on" it finds none of them)
+            // A reference copy is never the order to change while a current version exists — even when it matches more of
+            // the ticked lines (then the WMS line ids are out of date and those lines show "Not on this order").
+            // Several current versions (e.g. a draft change order): the one whose lines hold the ticked lines wins.
+            const pool = versions.some(v => !v.ref) ? versions.filter(v => !v.ref) : versions;
             const want = clWanted(st).length;
-            if (versions.length > 1 && want) {
+            if (pool.length > 1 && want) {
                 let best = null;
-                for (const v of versions.slice(0, 4)) {
+                for (const v of pool.slice(0, 4)) {
                     const k = clRowKeys(v.row);
                     const hk = k.find(x => x.from === 'headerid') || k[k.length - 1];
                     const res = await clReadLines(st, hk.key, 'Lines of HeaderId ' + (v.row.HeaderId || hk.key) + ' (' + (v.row.StatusCode || v.row.Status || 'version') + ')', true);
@@ -253,6 +255,8 @@
         }
         if (!res.ok) return false;
         const items = res.items;
+        const used = r && r.versions && r.versions.find(v => v.chosen);
+        if (used && !(opts && opts.final)) { used.read = true; used.n = items.length; used.hits = res.hits; }
         const { byFid, byLine } = clIndex(items);
         st.fusionLines = { n: items.length, at: clClock() };
         st.lines.forEach(l => {
@@ -268,6 +272,7 @@
     }
 
     function clKey(st) {
+        if (st.forceKey) return 'OPS:' + st.sourceOrderNumber;      // "Send anyway": the key the user chose, not the one found
         if (st.resolved && st.resolved.key) return st.resolved.key;
         if (st.headerId) return String(st.headerId);
         return 'OPS:' + st.sourceOrderNumber;
@@ -558,6 +563,20 @@
         clPaint(st);
     };
     window.showCancelLinesPopup.clFix = CL_FIX;
+    // The dialog finds the order and its key at once (read-only), so the URL on screen is the one Cancel Lines sends.
+    const clShow = window.showCancelLinesPopup;
+    window.showCancelLinesPopup = function (orderNumber, mode) {
+        const r = clShow.apply(this, arguments);
+        const st = window.cancelLinesState;
+        const hosted = !!(window.chrome && window.chrome.webview);
+        if (hosted && st && document.getElementById('cancel-lines-popup') && !st.resolved && !st.running) {
+            st.autoCheck = true;
+            clPaint(st);
+            setTimeout(() => { if (window.cancelLinesState === st && !st.running && !st.resolved) window.cancelLinesCheck(); }, 0);
+        }
+        return r;
+    };
+    window.showCancelLinesPopup.clFix = CL_FIX;
 
     /** Repaint every live part of the dialog from its state. */
     function clPaint(st) {
@@ -568,7 +587,8 @@
         const body = JSON.stringify(clBody(ticked), null, 2);
         const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
 
-        set('cl-url', clEsc(url));
+        const pending = !st.resolved && !st.forceKey && (st.running || st.autoCheck);
+        set('cl-url', pending ? clEsc(st.base + CL_REST + '/salesOrdersForOrderHub/') + '<span style="color: #fbbf24;">… finding the order\'s key in Fusion</span>' : clEsc(url));
         set('cl-card-n', String(ticked.length) + (ticked.length !== st.lines.length ? ` <span style="font-weight: 400; color: #94a3b8;">of ${st.lines.length}</span>` : ''));
 
         // HeaderId card + key card
@@ -591,7 +611,8 @@
             }
             else if (st.headerId) { label = 'HeaderId (Primary)'; color = '#16a34a'; bg = '#f0fdf4'; sub = 'not checked yet'; }
             else if (st.forceKey) { label = 'Alternate Key (forced)'; color = '#b45309'; bg = '#fffbeb'; sub = 'OPS:' + clEsc(st.sourceOrderNumber); }
-            else { label = 'Alternate Key'; color = '#b45309'; bg = '#fffbeb'; sub = 'OPS:' + clEsc(st.sourceOrderNumber) + ' · not checked yet'; }
+            else if (pending) { label = 'Looking up in Fusion…'; color = '#2563eb'; bg = '#eff6ff'; sub = 'the key Fusion has for this order'; }
+            else { label = 'Alternate Key (a guess)'; color = '#b45309'; bg = '#fffbeb'; sub = 'OPS:' + clEsc(st.sourceOrderNumber) + ' · not checked yet'; }
             keyCard.style.background = bg;
             keyCard.innerHTML = `<div style="font-size: 11px; color: #64748b; margin-bottom: 2px;">API Key Type</div>
                 <div style="font-weight: 600; color: ${color};">${label}</div>
@@ -634,10 +655,12 @@
                 (r && r.notFound ? ` — the lookup found no sales order ${clEsc(st.orderNumber)} on ${clEsc(st.instance)}.` : '.');
         } else if (r && r.failed && !r.key) {
             note = `<b class="warn">⚠ The order could not be looked up</b> (see API) — Cancel Lines sends to the key above.`;
+        } else if (pending) {
+            note = `<i class="fas fa-spinner fa-spin"></i> Finding the order and its key in Fusion — nothing is changed.`;
         } else if (st.headerId) {
             note = `HeaderId from the WMS line. <b class="warn">Not checked yet</b> — Cancel Lines looks the order up in Fusion first; <i>Check in Fusion</i> does it now without changing anything.`;
         } else {
-            note = `<b class="warn">Not checked yet.</b> OPS:&lt;number&gt; only exists for orders whose source system is OPS — Cancel Lines looks the order up in Fusion first and sends to the key Fusion gives back. <i>Check in Fusion</i> does it now without changing anything.`;
+            note = `<b class="warn">Not checked yet — the URL above is a guess.</b> Fusion's key is SourceTransactionSystem:SourceTransactionId, and the id is not always the order number — Cancel Lines looks the order up in Fusion first and sends to the key Fusion gives back. <i>Check in Fusion</i> does it now without changing anything.`;
         }
         if (st.fusionLines) note += `<br>Order lines read at ${clEsc(st.fusionLines.at)}: ${st.fusionLines.n} line(s) in Fusion.`;
         set('cl-keynote', note);
