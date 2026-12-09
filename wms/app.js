@@ -12083,11 +12083,15 @@ document.addEventListener('DOMContentLoaded', function() {
     // The dialog lists the lines and shows the exact Fusion call it will make: the full PATCH URL under the cards and,
     // behind the </> API button, the method, URL, headers, JSON body (Copy URL / body / as cURL) and every call made from
     // the dialog with Fusion's answer. Before the PATCH the order is looked up in Fusion
-    // (salesOrdersForOrderHub?q=HeaderId= / OrderNumber= / SourceTransactionNumber=) and the PATCH goes to the key Fusion
-    // gives back (OrderKey, else HeaderId). The old URL salesOrdersForOrderHub/OPS:<number> only exists for orders
-    // whose source system is OPS, so orders from another source (e.g. IPOP-…) got 404 Not Found. The order's lines are
-    // then read so each ticked line is checked (on this order, not cancelled yet, a LineId is turned into its
-    // FulfillLineId), and 2.5 s after the PATCH they are read again: a line is reported cancelled only when Fusion says so.
+    // (salesOrdersForOrderHub?q=HeaderId= / OrderNumber= / SourceTransactionNumber=). One order number can come back
+    // several times: every change to an order leaves a reference copy of the earlier version (status DOO_REFERENCE)
+    // with lines of its own ids. Reference copies are left out; when several versions remain, the one whose lines hold
+    // the ticked FulfillLineIds is the order to change. The PATCH goes to that version's alternate key
+    // SourceTransactionSystem:SourceTransactionId (e.g. OPS:<SourceTransactionId> — Fusion's id, which is not always the
+    // order number: that is why OPS:<number> got 404 Not Found), else its OrderKey, else its HeaderId; a key that does
+    // not answer or misses ticked lines falls back to the next one. The order's lines are read so each ticked line is
+    // checked (on this order, not cancelled yet, a LineId is turned into its FulfillLineId), and 2.5 s after the PATCH
+    // they are read again: a line is reported cancelled only when Fusion says so.
     const CL_REST = '/fscmRestApi/resources/11.13.18.05';
     const clBase = (inst) => String(inst || '').toUpperCase() === 'PROD' ? 'https://efmh.fa.em3.oraclecloud.com' : 'https://efmh-test.fa.em3.oraclecloud.com';
     const clEsc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12095,6 +12099,34 @@ document.addEventListener('DOMContentLoaded', function() {
     const clSleep = (ms) => new Promise(r => setTimeout(r, ms));
     const clClock = () => { const d = new Date(); return d.toTimeString().slice(0, 8); };
     const CL_HTTP = { 200: 'OK', 201: 'Created', 204: 'No Content', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
+    const CL_FIX = 2;   // version of this code — the hotfix for older installs compares it (tools/hotfix/cancel-lines)
+
+    /** A reference copy Fusion keeps of an earlier version of the order (status DOO_REFERENCE): never the one to change. */
+    const clIsRef = (row) => /REFERENCE/i.test(String((row && (row.StatusCode || row.Status)) || ''));
+    const clIsDraft = (row) => /DRAFT/i.test(String((row && (row.StatusCode || row.Status)) || ''));
+    const clNum = (v) => { const n = Number(v); return v != null && String(v).trim() !== '' && isFinite(n) ? n : -1; };
+    /** Fusion's alternate key of the order: SourceTransactionSystem:SourceTransactionId (e.g. OPS:300000123456). */
+    const clSourceKey = (row) => row && row.SourceTransactionSystem && row.SourceTransactionId != null && String(row.SourceTransactionId).trim() !== ''
+        ? row.SourceTransactionSystem + ':' + row.SourceTransactionId : '';
+    const CL_KEY_NAMES = { source: 'SourceTransactionSystem:SourceTransactionId', orderkey: 'OrderKey', headerid: 'HeaderId' };
+    const clKeyName = (from) => CL_KEY_NAMES[from] || 'key';
+    /** The keys one order header answers to, best first: its alternate key (not for a reference copy), OrderKey, HeaderId. */
+    function clRowKeys(row) {
+        const out = [];
+        const add = (key, from) => { key = key == null ? '' : String(key).trim(); if (key && !out.some(k => k.key === key)) out.push({ key, from }); };
+        if (!clIsRef(row)) add(clSourceKey(row), 'source');
+        add(row && row.OrderKey, 'orderkey');
+        add(row && row.HeaderId, 'headerid');
+        return out;
+    }
+    /** Versions of one order, the one to change first: not a reference copy, not a draft, then the newest. */
+    function clRank(rows) {
+        const w = (r) => clIsRef(r) ? 2 : clIsDraft(r) ? 1 : 0;
+        return rows.slice().sort((a, b) => (w(a) - w(b)) ||
+            (clNum(b.ChangeVersionNumber) - clNum(a.ChangeVersionNumber)) ||
+            (clNum(b.SourceTransactionRevisionNumber) - clNum(a.SourceTransactionRevisionNumber)) ||
+            (clNum(b.HeaderId) - clNum(a.HeaderId)));
+    }
 
     /** First non-empty value of a row among several column names (any letter case). */
     function clPick(row, names) {
@@ -12115,8 +12147,8 @@ document.addEventListener('DOMContentLoaded', function() {
     const clFusionStatus = (fl) => fl ? String(fl.Status || fl.DisplayStatus || fl.StatusCode || '').replace(/_/g, ' ') : '';
 
     /** One Fusion call through the desktop host (credentials stay in C#), recorded in the dialog's call log. */
-    function clCall(st, step, method, url, body) {
-        const call = { step, method, url, body: body || null, at: clClock(), started: Date.now(), running: true };
+    function clCall(st, step, method, url, body, probe) {
+        const call = { step, method, url, body: body || null, at: clClock(), started: Date.now(), running: true, probe: !!probe };
         st.calls.push(call);
         clPaint(st);
         return new Promise(resolve => {
@@ -12173,7 +12205,30 @@ document.addEventListener('DOMContentLoaded', function() {
         return s + (call.error ? ' — ' + call.error : '');
     }
 
-    /** Find the order in Fusion → { key, how, row, many } or { key: null, notFound, failed }. */
+    /** The dialog lines that carry a line id to look for. */
+    const clWanted = (st) => st.lines.filter(l => l.fid && l.fid !== 'N/A');
+    function clIndex(items) {
+        const byFid = {}, byLine = {};
+        items.forEach(i => {
+            if (i.FulfillLineId != null) byFid[String(i.FulfillLineId)] = i;
+            if (i.LineId != null) (byLine[String(i.LineId)] = byLine[String(i.LineId)] || []).push(i);
+        });
+        return { byFid, byLine };
+    }
+    /** How many dialog lines are on these Fusion lines (by FulfillLineId, or by a LineId with one fulfil line). */
+    function clHits(st, items) {
+        const ix = clIndex(items);
+        return clWanted(st).filter(l => ix.byFid[l.fid] || (ix.byLine[l.fid] && ix.byLine[l.fid].length === 1)).length;
+    }
+    /** GET the lines of one key. probe = a try (another version, another key): its failure is not the dialog's error. */
+    async function clReadLines(st, key, step, probe) {
+        const url = st.base + CL_REST + '/salesOrdersForOrderHub/' + clEncKey(key) + '/child/lines?onlyData=true&limit=500';
+        const call = await clCall(st, step, 'GET', url, null, probe);
+        const items = call.ok && call.json && Array.isArray(call.json.items) ? call.json.items : [];
+        return { ok: call.ok, call, items, hits: call.ok ? clHits(st, items) : 0 };
+    }
+
+    /** Find the order in Fusion → { key, keyFrom, keys, how, row, many, versions } or { key: null, notFound, failed }. */
     async function clResolve(st) {
         const q = (v) => String(v).replace(/'/g, "''");
         const nums = [];
@@ -12182,34 +12237,82 @@ document.addEventListener('DOMContentLoaded', function() {
         if (st.headerId && /^\d+$/.test(String(st.headerId))) tries.push({ how: 'HeaderId', q: 'HeaderId=' + st.headerId, want: null });
         nums.forEach(n => tries.push({ how: 'OrderNumber', q: "OrderNumber='" + q(n) + "'", want: n }));
         nums.forEach(n => tries.push({ how: 'SourceTransactionNumber', q: "SourceTransactionNumber='" + q(n) + "'", want: n }));
+        const find = (how, cond) => clCall(st, 'Find the order (' + how + ')', 'GET',
+            st.base + CL_REST + '/salesOrdersForOrderHub?q=' + encodeURIComponent(cond) + '&onlyData=true&limit=25');
+        const listOf = (call) => (call.json && Array.isArray(call.json.items)) ? call.json.items : [];
         let failed = 0, empty = 0;
         for (const t of tries) {
-            const url = st.base + CL_REST + '/salesOrdersForOrderHub?q=' + encodeURIComponent(t.q) + '&onlyData=true&limit=10';
-            const call = await clCall(st, 'Find the order (' + t.how + ')', 'GET', url);
+            const call = await find(t.how, t.q);
             if (!call.ok) { failed++; continue; }
-            const items = (call.json && Array.isArray(call.json.items)) ? call.json.items : [];
+            let items = listOf(call);
             if (!items.length) { empty++; continue; }
-            const row = (t.want && items.find(i => String(i.OrderNumber) === t.want || String(i.SourceTransactionNumber) === t.want)) || items[0];
-            const viaSource = row.SourceTransactionSystem && row.SourceTransactionId ? row.SourceTransactionSystem + ':' + row.SourceTransactionId : '';
-            const key = row.OrderKey || row.HeaderId || viaSource;
-            if (!key) continue;
-            return { key: String(key), how: t.how, row, many: items.length };
+            if (t.want) {
+                const exact = items.filter(i => String(i.OrderNumber) === t.want || String(i.SourceTransactionNumber) === t.want);
+                if (exact.length) items = exact;
+            }
+            // only reference copies (e.g. the HeaderId of an earlier version): look for the current version by its number
+            if (items.every(clIsRef) && items[0].OrderNumber && !(t.how === 'OrderNumber' && t.want === String(items[0].OrderNumber))) {
+                const num = String(items[0].OrderNumber);
+                const more = await find('OrderNumber', "OrderNumber='" + q(num) + "'");
+                if (more.ok) listOf(more).forEach(i => {
+                    if (String(i.OrderNumber) === num && !items.some(x => String(x.HeaderId) === String(i.HeaderId))) items.push(i);
+                });
+            }
+            const versions = clRank(items).filter(r => clRowKeys(r).length).map(row => ({ row, ref: clIsRef(row), read: null, hits: null, n: null }));
+            if (!versions.length) continue;
+            let pick = versions[0], cache = null;
+            // several versions: the one whose lines hold the ticked lines is the order to change
+            // (a reference copy has lines of its own ids, so cancelling "on" it finds none of them)
+            const want = clWanted(st).length;
+            if (versions.length > 1 && want) {
+                let best = null;
+                for (const v of versions.slice(0, 4)) {
+                    const k = clRowKeys(v.row);
+                    const hk = k.find(x => x.from === 'headerid') || k[k.length - 1];
+                    const res = await clReadLines(st, hk.key, 'Lines of HeaderId ' + (v.row.HeaderId || hk.key) + ' (' + (v.row.StatusCode || v.row.Status || 'version') + ')', true);
+                    v.read = res.ok; v.hits = res.hits; v.n = res.items.length;
+                    if (res.ok && (!best || res.hits > best.hits)) { best = v; best.cache = { key: hk.key, items: res.items }; }
+                    if (res.ok && res.hits === want) break;
+                }
+                if (best && best.hits > 0) { pick = best; cache = best.cache; }
+                versions.forEach(v => { delete v.cache; });
+            }
+            pick.chosen = true;
+            const keys = clRowKeys(pick.row);
+            return { key: keys[0].key, keyFrom: keys[0].from, keys, row: pick.row, how: t.how, many: items.length, versions, cache };
         }
         // an OK answer with no rows is Fusion saying "no such order"; only failures = the lookup itself did not work
         return { key: null, notFound: empty > 0, failed, empty };
     }
 
-    /** Read the order's lines and match every dialog line to them. Returns false when the read failed. */
-    async function clCheckLines(st, step) {
-        const url = st.base + CL_REST + '/salesOrdersForOrderHub/' + clEncKey(clKey(st)) + '/child/lines?onlyData=true&limit=500';
-        const call = await clCall(st, step || 'Read the order lines', 'GET', url);
-        if (!call.ok) return false;
-        const items = (call.json && Array.isArray(call.json.items)) ? call.json.items : [];
-        const byFid = {}, byLine = {};
-        items.forEach(i => {
-            if (i.FulfillLineId != null) byFid[String(i.FulfillLineId)] = i;
-            if (i.LineId != null) (byLine[String(i.LineId)] = byLine[String(i.LineId)] || []).push(i);
-        });
+    /** Read the order's lines and match every dialog line to them. Returns false when the read failed.
+     *  Before the PATCH (not opts.final) a key that does not answer or misses ticked lines is replaced by the order's
+     *  next key (alternate key → OrderKey → HeaderId) when that one does better. */
+    async function clCheckLines(st, step, opts) {
+        const r = st.resolved;
+        let res;
+        if (r && r.cache && r.cache.key === clKey(st) && !(opts && opts.final)) {
+            res = { ok: true, items: r.cache.items, hits: clHits(st, r.cache.items) };    // just read while choosing the version
+        } else {
+            res = await clReadLines(st, clKey(st), step || 'Read the order lines');
+        }
+        if (r) r.cache = null;
+        if (r && r.keys && !(opts && opts.final)) {
+            const want = clWanted(st).length;
+            let i = r.keys.findIndex(k => k.key === r.key);
+            while (i >= 0 && i + 1 < r.keys.length && (!res.ok || res.hits < want)) {
+                const next = r.keys[++i];
+                const alt = await clReadLines(st, next.key, 'Read the order lines (' + clKeyName(next.from) + ')', true);
+                if (alt.ok && (!res.ok || alt.hits > res.hits)) {
+                    r.fellBack = { key: r.key, from: r.keyFrom, why: res.ok ? 'holds ' + res.hits + ' of the ' + want + ' line(s)' : 'answered ' + clStatusText(res.call) };
+                    if (!res.ok && res.call) res.call.probe = true;     // replaced by a key that works: a try, not the dialog's error
+                    r.key = next.key; r.keyFrom = next.from; res = alt;
+                }
+            }
+        }
+        if (!res.ok) return false;
+        const items = res.items;
+        const { byFid, byLine } = clIndex(items);
         st.fusionLines = { n: items.length, at: clClock() };
         st.lines.forEach(l => {
             const direct = byFid[l.fid];
@@ -12513,6 +12616,7 @@ document.addEventListener('DOMContentLoaded', function() {
         window.linesToCancelData = linesToCancel;
         clPaint(st);
     };
+    window.showCancelLinesPopup.clFix = CL_FIX;
 
     /** Repaint every live part of the dialog from its state. */
     function clPaint(st) {
@@ -12539,7 +12643,11 @@ document.addEventListener('DOMContentLoaded', function() {
         const keyCard = document.getElementById('cl-card-key');
         if (keyCard) {
             let label, color, bg, sub;
-            if (r && r.key) { label = r.row && r.row.OrderKey ? 'OrderKey (from Fusion)' : 'HeaderId (from Fusion)'; color = '#16a34a'; bg = '#f0fdf4'; sub = clEsc(r.key); }
+            if (r && r.key) {
+                label = (r.keyFrom === 'source' ? 'Alternate Key' : clKeyName(r.keyFrom)) + ' (from Fusion)'; color = '#16a34a'; bg = '#f0fdf4';
+                sub = clEsc(r.key) + (r.keyFrom === 'source' ? '<div style="font-family: inherit;">SourceTransactionSystem : SourceTransactionId</div>' : '') +
+                    (r.fellBack ? `<div style="font-family: inherit; color: #b45309;">${clEsc(r.fellBack.key)} ${clEsc(r.fellBack.why)} — not used</div>` : '');
+            }
             else if (st.headerId) { label = 'HeaderId (Primary)'; color = '#16a34a'; bg = '#f0fdf4'; sub = 'not checked yet'; }
             else if (st.forceKey) { label = 'Alternate Key (forced)'; color = '#b45309'; bg = '#fffbeb'; sub = 'OPS:' + clEsc(st.sourceOrderNumber); }
             else { label = 'Alternate Key'; color = '#b45309'; bg = '#fffbeb'; sub = 'OPS:' + clEsc(st.sourceOrderNumber) + ' · not checked yet'; }
@@ -12554,9 +12662,29 @@ document.addEventListener('DOMContentLoaded', function() {
         if (r && r.key) {
             const row = r.row || {};
             note = `<b class="ok">✓ Order found in Fusion</b> by ${clEsc(r.how)} — ` +
-                [row.OrderNumber ? 'order ' + clEsc(row.OrderNumber) : '', row.SourceTransactionSystem ? 'source ' + clEsc(row.SourceTransactionSystem) + ' / ' + clEsc(row.SourceTransactionNumber || '') : '', row.StatusCode ? 'status ' + clEsc(row.StatusCode) : '', row.BusinessUnitName ? clEsc(row.BusinessUnitName) : '']
-                    .filter(Boolean).join(' · ') +
-                (r.many > 1 ? ` <b class="warn">· ${r.many} orders matched — the exact number was used</b>` : '');
+                [row.OrderNumber ? 'order ' + clEsc(row.OrderNumber) : '',
+                    row.SourceTransactionSystem ? 'source ' + clEsc(row.SourceTransactionSystem) + ' / ' + clEsc(row.SourceTransactionNumber || '') +
+                        (row.SourceTransactionId != null && String(row.SourceTransactionId) !== String(row.SourceTransactionNumber || '') ? ' (SourceTransactionId ' + clEsc(row.SourceTransactionId) + ')' : '') : '',
+                    row.HeaderId ? 'HeaderId ' + clEsc(row.HeaderId) : '',
+                    row.StatusCode ? 'status ' + clEsc(row.StatusCode) : '',
+                    row.ChangeVersionNumber != null && row.ChangeVersionNumber !== '' ? 'version ' + clEsc(row.ChangeVersionNumber) : '',
+                    row.BusinessUnitName ? clEsc(row.BusinessUnitName) : '']
+                    .filter(Boolean).join(' · ');
+            const vs = r.versions || [];
+            if (vs.length > 1) {
+                const refs = vs.filter(v => v.ref).length;
+                const pick = vs.find(v => v.chosen);
+                note += `<br><b class="warn">${vs.length} versions of this order in Fusion</b> — this one ` +
+                    (pick && pick.hits != null ? `holds ${pick.hits} of the ${clWanted(st).length} line(s)` : 'is the current one') +
+                    (refs ? `; ${refs} reference cop${refs > 1 ? 'ies' : 'y'} of earlier versions (DOO_REFERENCE) left out` : '') + ' — see <b>API</b>.';
+            }
+            if (r.keyFrom === 'source') {
+                const id = String(row.SourceTransactionId), num = String(row.OrderNumber || st.orderNumber || '');
+                note += `<br>Key = SourceTransactionSystem:SourceTransactionId as Fusion has them` +
+                    (id === num || id === String(row.SourceTransactionNumber || '') ? '.'
+                        : ` — the part after <b>${clEsc(row.SourceTransactionSystem)}:</b> is Fusion's SourceTransactionId <b>${clEsc(id)}</b>, not the order number ${clEsc(num)}.`);
+            }
+            if (r.fellBack) note += `<br><b class="warn">⚠ ${clEsc(r.fellBack.key)} ${clEsc(r.fellBack.why)}</b> — sent to the ${clEsc(clKeyName(r.keyFrom))} ${clEsc(r.key)} instead.`;
         } else if (r && r.notFound && !st.forceKey) {
             note = `<b class="bad">✗ Fusion (${clEsc(st.instance)}) has no sales order ${clEsc(st.orderNumber)}</b> — looked up by OrderNumber and SourceTransactionNumber. ` +
                 `Check the instance. <a href="#" onclick="cancelLinesForce(); return false;" style="color: #fbbf24;">Send to OPS:${clEsc(st.sourceOrderNumber)} anyway</a>`;
@@ -12600,7 +12728,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const apiBtn = document.getElementById('cl-apibtn');
         if (apiBtn) {
             apiBtn.classList.toggle('on', !!st.apiOpen);
-            apiBtn.classList.toggle('err', st.calls.some(c => c.ok === false));
+            apiBtn.classList.toggle('err', st.calls.some(c => c.ok === false && !c.probe));
         }
 
         // API panel
@@ -12611,13 +12739,13 @@ document.addEventListener('DOMContentLoaded', function() {
         const openIdx = {};
         api.querySelectorAll('details.cl-log').forEach(d => { openIdx[d.getAttribute('data-i')] = d.open; });
         const log = st.calls.map((c, i) => {
-            const cls = c.running ? 'run' : c.ok ? 'ok' : 'bad';
-            const open = openIdx[i] != null ? openIdx[i] : (!c.ok && !c.running && i === st.calls.length - 1);
+            const cls = c.running ? 'run' : c.ok ? 'ok' : c.probe ? 'run' : 'bad';
+            const open = openIdx[i] != null ? openIdx[i] : (!c.ok && !c.running && !c.probe && i === st.calls.length - 1);
             return `<details class="cl-log" data-i="${i}"${open ? ' open' : ''}>
                 <summary><span style="color: #94a3b8; font-family: ui-monospace, Consolas, monospace;">${clEsc(c.at)}</span>
                     <b style="color: #1e293b;">${clEsc(c.step)}</b>
                     <span class="cl-m ${clEsc(c.method)}">${clEsc(c.method)}</span>
-                    <span class="cl-st ${cls}">${clEsc(clStatusText(c))}</span>
+                    <span class="cl-st ${cls}">${clEsc(clStatusText(c))}</span>${c.probe && !c.running && !c.ok ? ' <span style="color: #64748b;">(a try — not used)</span>' : ''}
                     ${c.ms != null ? `<span style="color: #94a3b8;">${c.ms} ms</span>` : ''}
                     ${c.error ? `<span style="color: #b91c1c;">${clEsc(c.error.slice(0, 160))}</span>` : ''}
                 </summary>
@@ -12639,12 +12767,36 @@ document.addEventListener('DOMContentLoaded', function() {
                 <span>URL</span><span class="cl-url">${clEsc(url)}</span>
                 <span>Headers</span><span class="cl-url">Content-Type: application/json<br>Accept: application/json<br>Authorization: Basic &lt;Fusion integration user&gt; <span style="color: #64748b; font-family: inherit;">— added by the desktop app; the password never reaches this page</span></span>
                 <span>Sent through</span><span>desktop host action <code>executeOracleFusionPatch</code> · instance <b>${clEsc(st.instance)}</b> · ${ticked.length} line(s)</span>
-                <span>Before it</span><span>GET salesOrdersForOrderHub?q=… finds the order's key, GET …/child/lines checks the lines; 2.5 s after it the lines are read again</span>
+                <span>Before it</span><span>GET salesOrdersForOrderHub?q=… finds the order (reference copies of earlier versions left out; with several versions the one holding the ticked lines), GET …/child/lines checks the lines; 2.5 s after it the lines are read again</span>
             </div>
             <div style="margin-top: 8px; font-size: 11.5px; color: #64748b;">Body (JSON)</div>
             <pre>${clEsc(body)}</pre>
+            ${clVersionsHtml(st)}
             <h4 style="margin-top: 12px;"><i class="fas fa-list"></i> Calls made from this dialog <span style="color: #64748b; font-weight: 400;">(${st.calls.length})</span></h4>
             ${log || '<div style="font-size: 12px; color: #64748b;">None yet — <i>Check in Fusion</i> or <i>Cancel Lines</i> makes them.</div>'}`;
+    }
+
+    /** The versions of the order Fusion returned, with the one used (API panel). */
+    function clVersionsHtml(st) {
+        const vs = (st.resolved && st.resolved.versions) || [];
+        if (vs.length < 2) return '';
+        const td = 'padding: 4px 6px; border-bottom: 1px solid #e0e7ff;';
+        const rows = vs.map(v => {
+            const r = v.row;
+            return `<tr style="${v.chosen ? 'background: #f0fdf4; font-weight: 600;' : v.ref ? 'color: #94a3b8;' : ''}">
+                <td style="${td}">${clEsc(r.HeaderId)}</td><td style="${td}">${clEsc(r.StatusCode || r.Status || '')}</td>
+                <td style="${td}">${clEsc(r.ChangeVersionNumber != null ? r.ChangeVersionNumber : '')}</td>
+                <td style="${td}" class="cl-url">${clEsc(clSourceKey(r) || '—')}</td><td style="${td}" class="cl-url">${clEsc(r.OrderKey || '—')}</td>
+                <td style="${td}; text-align: right;">${v.read == null ? '—' : v.read ? clEsc(v.n) : 'failed'}</td>
+                <td style="${td}; text-align: right;">${v.hits == null ? '—' : clEsc(v.hits)}</td>
+                <td style="${td}">${v.chosen ? '✓ used' : v.ref ? 'reference copy' : ''}</td></tr>`;
+        }).join('');
+        const th = 'text-align: left; padding: 4px 6px; color: #64748b; font-weight: 600; border-bottom: 1px solid #c7d2fe;';
+        return `<h4 style="margin-top: 12px;"><i class="fas fa-code-branch"></i> Versions of this order in Fusion <span style="color: #64748b; font-weight: 400;">(${vs.length})</span></h4>
+            <div style="overflow: auto;"><table style="width: 100%; border-collapse: collapse; font-size: 11.5px;">
+                <thead><tr><th style="${th}">HeaderId</th><th style="${th}">Status</th><th style="${th}">Version</th><th style="${th}">Alternate key</th><th style="${th}">OrderKey</th>
+                <th style="${th}; text-align: right;">Lines</th><th style="${th}; text-align: right;">Ticked lines on it</th><th style="${th}"></th></tr></thead>
+                <tbody>${rows}</tbody></table></div>`;
     }
 
     function clSetStatus(html, color) {
@@ -12771,7 +12923,7 @@ document.addEventListener('DOMContentLoaded', function() {
             // 4. read the lines again — a line counts as cancelled only when Fusion says so
             clSetStatus('<i class="fas fa-spinner fa-spin"></i> Sent — reading the lines again in Fusion…', '#3b82f6');
             await clSleep(2500);
-            const reread = (st.resolved && st.resolved.key) || st.headerId || st.forceKey ? await clCheckLines(st, 'Read the lines again') : false;
+            const reread = (st.resolved && st.resolved.key) || st.headerId || st.forceKey ? await clCheckLines(st, 'Read the lines again', { final: true }) : false;
             let okN = 0;
             send.forEach(l => {
                 if (!reread) { l.result = null; return; }
