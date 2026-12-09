@@ -12375,7 +12375,17 @@ document.addEventListener('DOMContentLoaded', function() {
 #cancel-lines-popup .cl-m{display:inline-block;min-width:44px;text-align:center;padding:2px 7px;border-radius:5px;font:700 11px/1.5 ui-monospace,Consolas,monospace;color:#fff;background:#64748b}
 #cancel-lines-popup .cl-m.GET{background:#0ea5e9}#cancel-lines-popup .cl-m.PATCH{background:#f59e0b}#cancel-lines-popup .cl-m.POST{background:#22c55e}
 #cancel-lines-popup .cl-url{font:12px/1.45 ui-monospace,Consolas,monospace;color:#0f172a;word-break:break-all}
-#cancel-lines-popup .cl-call{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px}
+#cancel-lines-popup .cl-call{background:#f8fafc;color:#475569;border:1px solid #e2e8f0;border-radius:10px;padding:0;margin-bottom:12px;transition:background .15s}
+#cancel-lines-popup .cl-call[open]{background:#0f172a;color:#e2e8f0;border-color:#0f172a}
+#cancel-lines-popup .cl-call>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:7px 12px;font-size:12px;user-select:none;min-width:0}
+#cancel-lines-popup .cl-call>summary::-webkit-details-marker{display:none}
+#cancel-lines-popup .cl-call>summary:hover{background:rgba(148,163,184,.12);border-radius:10px}
+#cancel-lines-popup .cl-chev{font-size:10px;color:#94a3b8;transition:transform .15s;width:10px}
+#cancel-lines-popup .cl-call[open] .cl-chev{transform:rotate(90deg)}
+#cancel-lines-popup .cl-calltitle{font-weight:600;white-space:nowrap}
+#cancel-lines-popup .cl-sumkey{font:11.5px/1.4 ui-monospace,Consolas,monospace;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#cancel-lines-popup .cl-call[open] .cl-sumkey{color:#cbd5e1}
+#cancel-lines-popup .cl-callbody{padding:2px 12px 10px}
 #cancel-lines-popup .cl-call .cl-url{color:#e2e8f0}
 #cancel-lines-popup .cl-ib{background:transparent;border:1px solid #cbd5e1;color:#334155;border-radius:6px;padding:3px 8px;font-size:11px;cursor:pointer}
 #cancel-lines-popup .cl-call .cl-ib{border-color:#334155;color:#cbd5e1}
@@ -12551,20 +12561,30 @@ document.addEventListener('DOMContentLoaded', function() {
                             <div id="cl-card-key" style="padding: 0.75rem; border-radius: 8px;"></div>
                         </div>
 
-                        <div class="cl-call">
-                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em;">
-                                <span>Fusion call that Cancel Lines sends</span>
-                                <span style="flex: 1;"></span>
-                                <button class="cl-ib" onclick="cancelLinesCopy('url')"><i class="far fa-copy"></i> URL</button>
-                                <button class="cl-ib" onclick="cancelLinesCopy('body')"><i class="far fa-copy"></i> Body</button>
-                                <button class="cl-ib" onclick="cancelLinesCopy('curl')"><i class="fas fa-terminal"></i> cURL</button>
-                            </div>
-                            <div style="display: flex; gap: 8px; align-items: flex-start;">
+                        <details class="cl-call" id="cl-calld">
+                            <summary title="Show the Fusion call Cancel Lines sends — URL, key and how it was found">
+                                <i class="fas fa-chevron-right cl-chev"></i>
+                                <span class="cl-calltitle">Fusion call details</span>
                                 <span class="cl-m PATCH">PATCH</span>
-                                <span class="cl-url" id="cl-url"></span>
+                                <span class="cl-sumkey" id="cl-sumkey"></span>
+                                <span style="flex: 1;"></span>
+                                <span id="cl-sumst" style="white-space: nowrap;"></span>
+                            </summary>
+                            <div class="cl-callbody">
+                                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em;">
+                                    <span>Fusion call that Cancel Lines sends</span>
+                                    <span style="flex: 1;"></span>
+                                    <button class="cl-ib" onclick="cancelLinesCopy('url')"><i class="far fa-copy"></i> URL</button>
+                                    <button class="cl-ib" onclick="cancelLinesCopy('body')"><i class="far fa-copy"></i> Body</button>
+                                    <button class="cl-ib" onclick="cancelLinesCopy('curl')"><i class="fas fa-terminal"></i> cURL</button>
+                                </div>
+                                <div style="display: flex; gap: 8px; align-items: flex-start;">
+                                    <span class="cl-m PATCH">PATCH</span>
+                                    <span class="cl-url" id="cl-url"></span>
+                                </div>
+                                <div class="cl-note" id="cl-keynote"></div>
                             </div>
-                            <div class="cl-note" id="cl-keynote"></div>
-                        </div>
+                        </details>
 
                         <div id="cl-api" class="cl-api" style="display: none;"></div>
 
@@ -12724,6 +12744,21 @@ document.addEventListener('DOMContentLoaded', function() {
         if (st.fusionLines) note += `<br>Order lines read at ${clEsc(st.fusionLines.at)}: ${st.fusionLines.n} line(s) in Fusion.`;
         set('cl-keynote', note);
 
+        // One line on the folded "Fusion call details" bar: the key and how it was found
+        set('cl-sumkey', pending ? '…' : clEsc(clKey(st)));
+        let sum;
+        if (r && r.key && !st.forceKey) {
+            const nv = (r.versions || []).length;
+            sum = '<span class="cl-chip ok"><i class="fas fa-check"></i> order found' + (nv > 1 ? ' · ' + nv + ' versions' : '') + '</span>' +
+                (r.fellBack ? ' <span class="cl-chip warn">other key</span>' : '');
+        }
+        else if (st.forceKey) sum = '<span class="cl-chip warn">⚠ forced — no lookup</span>';
+        else if (r && r.notFound) sum = '<span class="cl-chip bad">✗ order not found</span>';
+        else if (r && r.failed) sum = '<span class="cl-chip warn">⚠ lookup failed</span>';
+        else if (pending) sum = '<span class="cl-chip"><i class="fas fa-spinner fa-spin"></i> finding the key…</span>';
+        else sum = '<span class="cl-chip">not checked</span>';
+        set('cl-sumst', sum);
+
         // In Fusion column
         st.lines.forEach((l, i) => {
             const cell = pop.querySelector(`.cl-fus[data-idx="${i}"]`);
@@ -12822,6 +12857,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 <tbody>${rows}</tbody></table></div>`;
     }
 
+    /** "Send to OPS:<number> anyway" for the status line — the same link sits in the folded call details. */
+    function clForceLink(st) {
+        return ` <a href="#" class="cl-force" onclick="cancelLinesForce(); return false;" style="color: #b45309; font-weight: 600; white-space: nowrap;">Send to OPS:${clEsc(st.sourceOrderNumber)} anyway</a>`;
+    }
+
     function clSetStatus(html, color) {
         const el = document.getElementById('cancel-lines-status');
         if (el) { el.innerHTML = html; el.style.color = color || '#64748b'; }
@@ -12874,7 +12914,7 @@ document.addEventListener('DOMContentLoaded', function() {
             st.resolved = await clResolve(st);
             if (!st.resolved.key) {
                 clSetStatus(st.resolved.notFound
-                    ? `<i class="fas fa-exclamation-circle"></i> Fusion (${clEsc(st.instance)}) has no sales order ${clEsc(st.orderNumber)} — see <b>API</b> for the calls.`
+                    ? `<i class="fas fa-exclamation-circle"></i> Fusion (${clEsc(st.instance)}) has no sales order ${clEsc(st.orderNumber)} — see <b>API</b> for the calls.` + clForceLink(st)
                     : '<i class="fas fa-exclamation-circle"></i> The order could not be looked up — see <b>API</b> for Fusion\'s answer.', '#ef4444');
                 return;
             }
@@ -12902,14 +12942,14 @@ document.addEventListener('DOMContentLoaded', function() {
 
         st.running = true;
         clPaint(st);
-        const fail = (html) => { clSetStatus('<i class="fas fa-exclamation-circle"></i> ' + html, '#ef4444'); showNotification(html.replace(/<[^>]+>/g, ''), 'error'); };
+        const fail = (html, more) => { clSetStatus('<i class="fas fa-exclamation-circle"></i> ' + html + (more || ''), '#ef4444'); showNotification(html.replace(/<[^>]+>/g, ''), 'error'); };
         try {
             // 1. the order's key in Fusion
             if (!st.forceKey && !(st.resolved && st.resolved.key)) {
                 clSetStatus('<i class="fas fa-spinner fa-spin"></i> Finding the order in Fusion…', '#3b82f6');
                 st.resolved = await clResolve(st);
                 if (!st.resolved.key && st.resolved.notFound) {
-                    fail(`Fusion (${clEsc(st.instance)}) has no sales order ${clEsc(st.orderNumber)} (looked up by OrderNumber and SourceTransactionNumber) — nothing was sent. See <b>API</b>.`);
+                    fail(`Fusion (${clEsc(st.instance)}) has no sales order ${clEsc(st.orderNumber)} (looked up by OrderNumber and SourceTransactionNumber) — nothing was sent. See <b>API</b>.`, clForceLink(st));
                     return;
                 }
             }
