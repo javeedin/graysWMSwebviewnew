@@ -72,7 +72,7 @@
         var e = {
             id: ++seq, panel: panel || activePanel(), action: message.action, method: k.method, where: k.where,
             url: message.fullUrl || message.url || '', sql: message.sql || '', body: message.body || null,
-            label: label, pod: message.instance || pod(), at: new Date(), t0: now(), state: 'running'
+            label: label, pod: message.instance || pod(), cred: message.credentials || '', at: new Date(), t0: now(), state: 'running'
         };
         log.push(e);
         if (log.length > MAX) log.splice(0, log.length - MAX);
@@ -202,11 +202,21 @@
         return c + ' "' + e.url + '"';
     }
 
+    /** Who the host signs a call as. The page never holds the user or the password. */
+    function signedBy(e) {
+        if (e.where === 'Fusion REST') return 'the app — Authorization: Basic with the Fusion integration user of ARMODULE/fusion (the same user for every panel, Query Onhand included)';
+        if (e.method === 'SQL') return e.cred === 'application'
+            ? 'the app — the same Fusion integration user as the REST calls (ARMODULE/fusion), inside the BI Publisher request'
+            : 'the app — the user set in Fusion SQL › Connection (the integration user unless a custom one is saved there)';
+        return 'no Fusion sign-in (APEX REST of the app)';
+    }
+
     function detail(e) {
         var h = '<div class="ia-det">';
         h += '<div class="ia-kv"><b>Panel</b><span>' + esc(NAMES[e.panel] || e.panel || '—') + '</span>' +
              '<b>Runs on</b><span>' + esc(e.where) + (e.pod ? ' · ' + esc(e.pod) : '') +
              (e.method === 'SQL' ? ' — through the BI Publisher query runner of the app (read-only)' : '') + '</span>' +
+             '<b>Signed by</b><span>' + esc(signedBy(e)) + '</span>' +
              '<b>Started</b><span>' + esc(e.at.toLocaleString()) + (e.ms != null ? ' · ' + e.ms.toLocaleString() + ' ms' : ' · still running') + '</span>';
         if (e.status != null) h += '<b>HTTP status</b><span>' + esc(e.status) + (e.code ? ' · ' + esc(e.code) : '') + '</span>';
         if (e.rows != null) h += '<b>Rows back</b><span>' + e.rows.toLocaleString() + (e.hasMore ? ' · Fusion has more (next page)' : '') + (e.capped ? ' · cut at the row limit' : '') + '</span>';
@@ -219,7 +229,7 @@
                  '<button data-ia-copy="curl" data-ia-id="' + e.id + '"><i class="fa-solid fa-terminal"></i> Copy as cURL</button>';
             if (e.answer) h += '<button data-ia-copy="answer" data-ia-id="' + e.id + '"><i class="fa-regular fa-file-lines"></i> Copy answer</button>';
             h += '</div>';
-            if (e.where === 'Fusion REST') h += '<div style="color:#64748b;font-size:.72rem;margin:-4px 0 6px">Header added by the app: <code>Authorization: Basic …</code> (the integration user — never sent to this page). The cURL copy has a placeholder.</div>';
+            if (e.where === 'Fusion REST') h += '<div style="color:#64748b;font-size:.72rem;margin:-4px 0 6px">The page sends only this address; the app adds <code>Authorization: Basic …</code> (user + password of the integration user — never sent to this page) and, when Fusion answers 401, reads ARMODULE/fusion again and retries once. The cURL copy has a placeholder.</div>';
         }
         if (e.sql) {
             h += '<div class="ia-lbl">SQL</div><pre>' + esc(e.sql) + '</pre>' +

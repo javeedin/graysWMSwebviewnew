@@ -3298,7 +3298,7 @@
             names.forEach(function (n) { _lot.ohAsked[n] = 1; });
             var chunks = [];
             for (var i = 0; i < names.length; i += LOT_OH_CHUNK) chunks.push(names.slice(i, i + LOT_OH_CHUNK));
-            _lot.oh = {}; _lot.ohState = 'reading'; _lot.ohErr = ''; _lot.ohDone = 0; _lot.ohChunks = chunks.length;
+            _lot.oh = {}; _lot.ohState = 'reading'; _lot.ohErr = ''; _lot.ohDone = 0; _lot.ohChunks = chunks.length; _lot.ohVia = 'sql'; _lot.ohSqlErr = '';
             renderLotRows();
 
             var orgFilter = /^\d+$/.test(crit.orgId || '') ? ' AND oh.ORGANIZATION_ID = ' + crit.orgId : '';
@@ -3333,7 +3333,9 @@
                 });
             }
             function run(chunk, idx, plain, done) {
-                _invSendToCS({ action: 'fusionSqlExecute', sql: sqlFor(chunk, plain), rowLimit: 20000, instance: INV_POD.pod(),
+                // credentials 'application': the host signs with the same integration user as the REST calls
+                // (ARMODULE/fusion — the Query Onhand way) on this page's pod, not the Fusion SQL page's own settings
+                _invSendToCS({ action: 'fusionSqlExecute', sql: sqlFor(chunk, plain), rowLimit: 20000, instance: INV_POD.pod(), credentials: 'application',
                                _label: 'On hand · lots ' + (idx * LOT_OH_CHUNK + 1).toLocaleString() + '–' + (idx * LOT_OH_CHUNK + chunk.length).toLocaleString() + (plain ? ' (without the item join)' : '') },
                     function (err, data) {
                         if (seq !== _lot.seq) return;
@@ -3356,7 +3358,7 @@
                         run(chunks[idx], idx, _lotSqlPlain, function (err) {
                             active--;
                             if (seq !== _lot.seq || stopped) return;
-                            if (err) { stopped = true; _lot.ohState = 'error'; _lot.ohErr = String(err); renderLotRows(); return; }
+                            if (err) { stopped = true; _lotReadOnhandRest(seq, String(err)); return; }
                             _lot.ohDone++;
                             renderLotRows();
                             pump();
@@ -3369,6 +3371,119 @@
         }
 
         function _lotRetryOnhand() { if (_lot.lots.length) _lotReadOnhand(_lot.seq); }
+
+        /**
+         * On hand the way Query Onhand reads lots, when the Fusion SQL runner could not answer (an app built before
+         * the runner, the runner not deployed on the pod, no BI access): inventoryOnhandBalances of each
+         * organization × item, then each balance row's `lots` child — the same executeOracleFusionGet calls,
+         * signed by the host with the same integration user. Many calls, so only for small searches.
+         */
+        var LOT_REST_PAIRS = 25, LOT_REST_CALLS = 150;
+        function _lotReadOnhandRest(seq, sqlErr) {
+            if (seq !== _lot.seq) return;
+            var pairs = {}, list = [];
+            _lot.lots.forEach(function (r) {
+                if (!_lot.ohAsked[String(r.LotNumber)] || !r.OrganizationCode || !r.ItemNumber) return;
+                var k = r.OrganizationCode + '|' + r.ItemNumber;
+                if (!pairs[k]) { pairs[k] = { org: r.OrganizationCode, item: r.ItemNumber, lots: {} }; list.push(pairs[k]); }
+                pairs[k].lots[String(r.LotNumber)] = 1;
+            });
+            _lot.ohSqlErr = sqlErr;
+            function fail(why) { if (seq !== _lot.seq) return; _lot.ohState = 'error'; _lot.ohErr = sqlErr + (why ? ' — ' + why : ''); renderLotRows(); }
+            if (!list.length) { fail(''); return; }
+            if (list.length > LOT_REST_PAIRS) { fail('and ' + list.length + ' item × organization pairs are too many to read through REST one by one (choose an item or a lot number)'); return; }
+            _lot.oh = {}; _lot.ohVia = 'rest'; _lot.ohState = 'reading'; _lot.ohDone = 0; _lot.ohChunks = list.length;
+            renderLotRows();
+
+            var agg = {}, jobs = [];
+            function put(pair, lotNo, sub, qty, uom) {
+                if (!lotNo || !pair.lots[lotNo] || isNaN(qty)) return;
+                var k = pair.org + '|' + lotNo + '|' + pair.item + '|' + sub;
+                if (!agg[k]) {
+                    agg[k] = { ORG_CODE: pair.org, LOT_NUMBER: lotNo, ITEM_NUMBER: pair.item, SUBINV: sub, QTY: 0, UOM: uom };
+                    (_lot.oh['c:' + pair.org + '|' + lotNo] = _lot.oh['c:' + pair.org + '|' + lotNo] || []).push(agg[k]);
+                }
+                agg[k].QTY += qty;
+            }
+            function parse(err, data) {
+                var p = data;
+                if (typeof p === 'string') { try { p = JSON.parse(p); } catch (e) {} }
+                if (err || (p && p.ReturnStatus === 'Error')) return { error: String(err || (p && (p.ErrorExplanation || p.title)) || 'Fusion error') };
+                return { items: (p && p.items) || [], more: !!(p && p.hasMore) };
+            }
+            // 1 · the on-hand balances of each organization × item (Query Onhand's call, without the subinventory)
+            function balances(pair, offset, done) {
+                var url = FUSION_BASE + '/inventoryOnhandBalances?q=OrganizationCode=' + encodeURIComponent(pair.org) +
+                    ';ItemNumber=' + encodeURIComponent(pair.item) + '&limit=500&offset=' + offset;
+                _invSendToCS({ action: 'executeOracleFusionGet', fullUrl: url, _label: 'On hand (REST) · ' + pair.item + ' · ' + pair.org }, function (err, data) {
+                    if (seq !== _lot.seq) return;
+                    var r = parse(err, data);
+                    if (r.error) { done(r.error); return; }
+                    r.items.forEach(function (row) {
+                        var qty = _lotNum(row.PrimaryQuantity), sub = row.SubinventoryCode || '', uom = row.PrimaryUOMCode || '';
+                        if (row.LotNumber) { put(pair, String(row.LotNumber), sub, qty, uom); return; }   // a lot-level row needs no child call
+                        var href = null;
+                        (row.links || []).forEach(function (l) { if (l.name === 'lots') href = l.href; });
+                        if (href) jobs.push({ pair: pair, href: href, qty: qty, sub: sub, uom: uom });
+                    });
+                    if (r.more && r.items.length) balances(pair, offset + 500, done); else done(null);
+                });
+            }
+            // 2 · each balance row's lots child (Query Onhand's "Show Lots"), when the rows do not carry the lot
+            function children() {
+                if (jobs.length > LOT_REST_CALLS) {
+                    fail('through REST it would take ' + jobs.length.toLocaleString() + ' calls (one per on-hand row of ' + (list.length === 1 ? 'that item' : 'those items') +
+                        '), more than the ' + LOT_REST_CALLS + ' allowed — choose a lot number or an item, or ask for Fusion SQL to be set up on this pod');
+                    return;
+                }
+                _lot.ohChunks = list.length + jobs.length;
+                var next = 0, active = 0, failed = null;
+                (function pump() {
+                    if (seq !== _lot.seq) return;
+                    if (failed) { if (active === 0) fail('and through REST: ' + failed); return; }
+                    if (next >= jobs.length && active === 0) { finish(); return; }
+                    while (active < 4 && next < jobs.length) {
+                        (function (job) {
+                            active++;
+                            _invSendToCS({ action: 'executeOracleFusionGet', fullUrl: job.href, _label: 'On hand (REST) · lots of ' + job.pair.item + ' · ' + job.sub }, function (err, data) {
+                                active--;
+                                if (seq !== _lot.seq) return;
+                                var r = parse(err, data);
+                                if (r.error) failed = failed || r.error;
+                                else r.items.forEach(function (it) {
+                                    var q = it.PrimaryQuantity != null ? _lotNum(it.PrimaryQuantity) : (r.items.length === 1 ? job.qty : NaN);
+                                    put(job.pair, String(it.LotNumber == null ? '' : it.LotNumber), job.sub, q, job.uom);
+                                });
+                                _lot.ohDone++;
+                                renderLotRows();
+                                pump();
+                            });
+                        })(jobs[next++]);
+                    }
+                })();
+            }
+            function finish() {
+                Object.keys(_lot.oh).forEach(function (k) { _lot.oh[k] = _lot.oh[k].filter(function (o) { return o.QTY !== 0; }); });
+                _lot.ohState = 'done';
+                renderLotRows();
+            }
+            var i = 0, active = 0, stopped = false;
+            (function pump() {
+                if (seq !== _lot.seq || stopped) return;
+                if (i >= list.length && active === 0) { children(); return; }
+                while (active < 2 && i < list.length) {
+                    active++;
+                    balances(list[i++], 0, function (err) {
+                        active--;
+                        if (seq !== _lot.seq || stopped) return;
+                        if (err) { stopped = true; fail('and through REST: ' + err); return; }
+                        _lot.ohDone++;
+                        renderLotRows();
+                        pump();
+                    });
+                }
+            })();
+        }
 
         /** The on-hand rows of one lot (organization + lot + item), [] when nothing is on hand. */
         function _lotOnhandOf(r) {
@@ -3424,11 +3539,15 @@
 
             // Notes: what was read and what is still going on
             var notes = (_lot.notes || []).slice();
-            if (_lot.ohState === 'reading') notes.push({ cls: '', html: '<i class="fa-solid fa-spinner fa-spin"></i> Reading what is on hand from Fusion SQL… ' + _lot.ohDone + ' of ' + _lot.ohChunks + ' quer' + (_lot.ohChunks === 1 ? 'y' : 'ies') });
+            if (_lot.ohState === 'reading') notes.push({ cls: '', html: '<i class="fa-solid fa-spinner fa-spin"></i> ' + (_lot.ohVia === 'rest'
+                ? 'Reading what is on hand through REST… ' + _lot.ohDone + ' of ' + _lot.ohChunks + ' call' + (_lot.ohChunks === 1 ? '' : 's')
+                : 'Reading what is on hand from Fusion SQL… ' + _lot.ohDone + ' of ' + _lot.ohChunks + ' quer' + (_lot.ohChunks === 1 ? 'y' : 'ies')) });
             if (_lot.ohState === 'error') notes.push({ cls: 'bad', html: '<i class="fa-solid fa-triangle-exclamation"></i> The on-hand quantities could not be read: ' + _lotEsc(_lot.ohErr) +
                 '<button type="button" onclick="_lotRetryOnhand()"><i class="fa-solid fa-rotate-right"></i> Try again</button>' });
             if (_lot.ohTotal > LOT_OH_MAX) notes.push({ cls: 'warn', html: 'On hand is shown for the first ' + LOT_OH_MAX.toLocaleString() + ' of ' + _lot.ohTotal.toLocaleString() + ' lot numbers.' });
-            if (_lotSqlPlain && _lot.ohState === 'done') notes.push({ cls: 'warn', html: 'On hand matched by item id (Fusion refused the item join of the query).' });
+            if (_lotSqlPlain && _lot.ohState === 'done' && _lot.ohVia === 'sql') notes.push({ cls: 'warn', html: 'On hand matched by item id (Fusion refused the item join of the query).' });
+            if (_lot.ohVia === 'rest' && _lot.ohState !== 'error') notes.push({ cls: 'warn', html: 'Fusion SQL did not answer (' + _lotEsc(_lot.ohSqlErr) + '), so on hand ' +
+                (_lot.ohState === 'done' ? 'was' : 'is being') + ' read through REST the way Query Onhand reads lots.' });
 
             if (!L.length) {
                 stats.style.display = 'none';

@@ -42,6 +42,24 @@ namespace WMSApp
                 () => _fusionSqlInstance ?? _loggedInInstance);
         }
 
+        /// <summary>
+        /// A Fusion SQL runner for one call with the application's Fusion user on PROD / TEST (the logged-in pod when
+        /// none is named) — the same user the host puts on executeOracleFusionGet / Post / Patch.
+        /// </summary>
+        private FusionSqlService AppPodSqlService(string instance)
+        {
+            string inst = (instance ?? "").Trim().ToUpperInvariant();
+            if (inst != "PROD" && inst != "TEST") inst = string.IsNullOrWhiteSpace(_loggedInInstance) ? "PROD" : _loggedInInstance;
+            return new FusionSqlService(
+                async () =>
+                {
+                    if (!_fusionCredentialsLoaded || string.IsNullOrEmpty(_fusionUsername) || string.IsNullOrEmpty(_fusionPassword))
+                        await FetchFusionCredentialsOnStartup();
+                    return (_fusionUsername, _fusionPassword);
+                },
+                () => inst);
+        }
+
         private static bool IsFusionSqlAction(string action) =>
             action != null && (action.StartsWith("fusionSql", StringComparison.Ordinal) || action.StartsWith("fusionDb", StringComparison.Ordinal));
 
@@ -50,13 +68,16 @@ namespace WMSApp
             object data;
             try
             {
-                if (root.TryGetProperty("instance", out var instEl) && instEl.ValueKind == JsonValueKind.String)
+                // credentials "application" (Inventory pages): the app's integration user on the pod the page names,
+                // like the page's REST calls — the Fusion SQL page's own user / pod and its current pod stay untouched
+                bool appOnly = action == "fusionSqlExecute" && FsStr(root, "credentials") == "application";
+                if (!appOnly && root.TryGetProperty("instance", out var instEl) && instEl.ValueKind == JsonValueKind.String)
                 {
                     string inst = (instEl.GetString() ?? "").ToUpperInvariant();
                     if (inst == "PROD" || inst == "TEST") _fusionSqlInstance = inst;
                 }
 
-                var svc = GetFusionSqlService();
+                var svc = appOnly ? AppPodSqlService(FsStr(root, "instance")) : GetFusionSqlService();
                 switch (action)
                 {
                     case "fusionSqlConfig":
@@ -75,7 +96,7 @@ namespace WMSApp
                             int? waitMs = root.TryGetProperty("timeoutMs", out var tm) && tm.TryGetInt32(out var tn) ? tn : (int?)null;
                             var cts = new CancellationTokenSource();
                             _fusionSqlRunning[requestId ?? ""] = cts;
-                            try { data = await svc.ExecuteAsync(sql, limit, cts.Token, waitMs); }
+                            try { data = await svc.ExecuteAsync(sql, limit, cts.Token, waitMs, appOnly); }
                             catch (OperationCanceledException) { data = FusionQueryResult.Fail("Cancelled."); }
                             finally { _fusionSqlRunning.TryRemove(requestId ?? "", out _); cts.Dispose(); }
                             break;

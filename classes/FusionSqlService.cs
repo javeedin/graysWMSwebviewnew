@@ -318,13 +318,19 @@ namespace WMSApp.FusionSql
             return null;
         }
 
-        public async Task<FusionQueryResult> ExecuteAsync(string sql, int? rowLimit, CancellationToken ct = default, int? timeoutMs = null)
+        /// <param name="applicationOnly">
+        /// true = always the application's Fusion user (the ARMODULE/fusion integration user that also signs the
+        /// REST calls) on the PROD / TEST pod of this service, whatever the Fusion SQL page's connection settings
+        /// say (a custom user or a custom pod URL there are not used). Pages outside Fusion SQL (Inventory) use it.
+        /// </param>
+        public async Task<FusionQueryResult> ExecuteAsync(string sql, int? rowLimit, CancellationToken ct = default, int? timeoutMs = null, bool applicationOnly = false)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             string error = ValidateStatement(sql, out string stmt);
             if (error != null) return FusionQueryResult.Fail(error);
 
             var cfg = FusionSqlStore.LoadConfig();
+            if (applicationOnly) { cfg.UseCustomCredentials = false; cfg.BaseUrl = ""; }
             // a caller may wait longer than the configured timeout for one heavy query (never past 10 min)
             if (timeoutMs.HasValue) cfg.TimeoutMs = Math.Clamp(Math.Max(timeoutMs.Value, cfg.TimeoutMs), 5000, 600000);
             var cred = await GetCredentialsAsync(cfg).ConfigureAwait(false);
