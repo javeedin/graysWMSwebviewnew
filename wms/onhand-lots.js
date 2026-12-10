@@ -460,7 +460,7 @@
         clearDrill: function () { S.drill = null; paintViews(); paintBody(); },
         excel: excel,
         sql: showSql,
-        state: function () { return { pod: S.pod, params: S.p, ran: S.ran, rows: S.rows, busy: S.busy, err: S.err, view: S.view, status: S.status, drill: S.drill, sql: S.sql, orgs: S.orgs, subs: S.subs, capped: S.capped, built: S.built, autoDone: S.autoDone, tripsRead: S.tripsRead, charts: Object.keys(S.charts) }; }
+        state: function () { return { pod: S.pod, params: S.p, ran: S.ran, rows: S.rows, busy: S.busy, exporting: !!S.xl, err: S.err, view: S.view, status: S.status, drill: S.drill, sql: S.sql, orgs: S.orgs, subs: S.subs, capped: S.capped, built: S.built, autoDone: S.autoDone, tripsRead: S.tripsRead, charts: Object.keys(S.charts) }; }
     };
 
     // ─── views ─────────────────────────────────────────────────────────────────
@@ -804,32 +804,77 @@
     }
 
     // ─── Excel, SQL ────────────────────────────────────────────────────────────
+    /** The file as base64 without one huge string built by hand (FileReader does it natively). */
+    function b64Of(buf) {
+        return new Promise(function (resolve, reject) {
+            var fr = new FileReader();
+            fr.onload = function () { var t = String(fr.result || ''); resolve(t.slice(t.indexOf(',') + 1)); };
+            fr.onerror = function () { reject(fr.error || new Error('could not read the file')); };
+            fr.readAsDataURL(new Blob([buf]));
+        });
+    }
+    /** A plain browser download to the Downloads folder — no dialog. */
+    function download(name, buf) {
+        var blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        if (typeof saveAs === 'function') { saveAs(blob, name); return; }
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+        document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    }
+    /**
+     * Does this exe open the Save dialog safely? An exe built before the fix opened it inside WebView2's message
+     * handler, which crashed the whole app; the fixed one answers hostCaps at once, an older one never answers.
+     */
+    function hostCaps() {
+        if (S.caps) return S.caps;
+        S.caps = host({ action: 'hostCaps' }, 2500).then(function (d) { return d || {}; }, function () { return {}; });
+        return S.caps;
+    }
     function saveBytes(name, buf) {
-        if (!hosted()) { if (typeof saveAs === 'function') saveAs(new Blob([buf], { type: 'application/octet-stream' }), name); return Promise.resolve(); }
-        var bytes = new Uint8Array(buf), bin = ''; for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-        return host({ action: 'saveFileAs', fileName: name, base64: btoa(bin), filter: 'Excel workbook (*.xlsx)|*.xlsx|All files (*.*)|*.*', title: 'Save on hand and lots' }, 600000).then(function (d) {
-            if (d && d.cancelled) return;
-            if (d && d.ok) note('Saved ' + (d.path || name), 'success'); else note('Could not save: ' + ((d && d.error) || 'the host did not save it'), 'error');
+        if (!hosted()) { download(name, buf); return Promise.resolve(); }
+        return hostCaps().then(function (caps) {
+            if (caps.saveDialog !== 'deferred') {
+                download(name, buf);
+                note('Saved to your Downloads folder as ' + name + '. This copy of the app is older and would close on the Save dialog — update it to choose the folder.', 'info');
+                return;
+            }
+            return b64Of(buf).then(function (b64) {
+                return host({ action: 'saveFileAs', fileName: name, base64: b64, filter: 'Excel workbook (*.xlsx)|*.xlsx|All files (*.*)|*.*', title: 'Save on hand and lots' }, 600000);
+            }).then(function (d) {
+                if (d && d.cancelled) return;
+                if (d && d.ok) note('Saved ' + (d.path || name), 'success'); else note('Could not save: ' + ((d && d.error) || 'the host did not save it'), 'error');
+            });
+        });
+    }
+    function excelBusy(on, n) {
+        Array.prototype.forEach.call(document.querySelectorAll('[data-ol="excel"]'), function (b) {
+            b.disabled = !!on;
+            b.innerHTML = on ? '<i class="fas fa-spinner fa-spin"></i> Building' + (n ? ' ' + fmt(n, 0) + ' rows' : '') + '…' : '<i class="fas fa-file-excel"></i> Excel';
         });
     }
     function excel() {
+        if (S.xl) return S.xl;                                   // a second click while the file is built does nothing
         if (!S.rows || !S.rows.length) { note('Run the query first.', 'info'); return Promise.resolve(); }
         if (!window.ExcelJS) { note('Excel needs ExcelJS — it did not load.', 'error'); return Promise.resolve(); }
         var p = S.ran || S.p, name = 'onhand-lots-' + S.pod + '-' + (p.org === '*' ? 'all' : p.org) + (p.sub ? '-' + p.sub : '') + '-' + new Date().toISOString().slice(0, 10) + '.xlsx';
         var wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Onhand and lots');
-        var job;
-        if (S.view === 'grid' && S.grid && window.DevExpress && DevExpress.excelExporter) job = DevExpress.excelExporter.exportDataGrid({ component: S.grid, worksheet: ws, autoFilterEnabled: true });
-        else {
-            var cols = columns();
-            ws.columns = cols.map(function (c) { return { header: c.caption, key: c.dataField, width: Math.max(10, Math.round((c.width || 160) / 7)) }; });
-            rowsInView().forEach(function (r) { var o = {}; cols.forEach(function (c) { o[c.dataField] = r[c.dataField] == null ? '' : r[c.dataField]; }); ws.addRow(o); });
-            ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-            ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
-            ws.views = [{ state: 'frozen', ySplit: 1 }];
-            ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
-            job = Promise.resolve();
-        }
-        return job.then(function () { return wb.xlsx.writeBuffer(); }).then(function (buf) { return saveBytes(name, buf); }).catch(function (e) { note('Excel: ' + (e && e.message || e), 'error'); });
+        var useGrid = S.view === 'grid' && S.grid && window.DevExpress && DevExpress.excelExporter;
+        excelBusy(true, useGrid ? 0 : rowsInView().length);
+        S.xl = new Promise(function (r) { setTimeout(r, 30); })   // let the button repaint before the work starts
+            .then(function () {
+                if (useGrid) return DevExpress.excelExporter.exportDataGrid({ component: S.grid, worksheet: ws, autoFilterEnabled: true });
+                var cols = columns();
+                ws.columns = cols.map(function (c) { return { header: c.caption, key: c.dataField, width: Math.max(10, Math.round((c.width || 160) / 7)) }; });
+                rowsInView().forEach(function (r) { var o = {}; cols.forEach(function (c) { o[c.dataField] = r[c.dataField] == null ? '' : r[c.dataField]; }); ws.addRow(o); });
+                ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+                ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+                ws.views = [{ state: 'frozen', ySplit: 1 }];
+                ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+            })
+            .then(function () { return wb.xlsx.writeBuffer(); })
+            .then(function (buf) { excelBusy(false); return saveBytes(name, buf); })
+            .catch(function (e) { note('Excel: ' + (e && e.message || e), 'error'); })
+            .then(function () { S.xl = null; excelBusy(false); });
+        return S.xl;
     }
     function showSql() {
         var sql = S.sql || fill(S.p), p = S.ran || S.p;

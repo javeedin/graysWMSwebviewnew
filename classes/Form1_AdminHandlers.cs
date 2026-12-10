@@ -30,7 +30,7 @@ namespace WMSApp
         private static bool IsAdminAction(string action) =>
             action != null && action.StartsWith("admin", StringComparison.Ordinal);
 
-        private void HandleAdminAction(WebView2 wv, string action, JsonElement root, string requestId)
+        private async Task HandleAdminAction(WebView2 wv, string action, JsonElement root, string requestId)
         {
             object data;
             try
@@ -45,7 +45,7 @@ namespace WMSApp
                             using var dlg = new FolderBrowserDialog { Description = "Select the graysWMSwebviewnew repository folder (the one with release.bat)", UseDescriptionForTitle = true };
                             var cur = AdminRepoRoot();
                             if (cur != null) dlg.SelectedPath = cur;
-                            if (dlg.ShowDialog(this) == DialogResult.OK)
+                            if (await ShowDialogLaterAsync(dlg) == DialogResult.OK)   // never inside the WebView2 handler (crash)
                             {
                                 if (!IsReleaseRepo(dlg.SelectedPath)) { data = new { ok = false, error = "That folder has no release.bat / WMSApp.csproj." }; break; }
                                 Directory.CreateDirectory(Path.GetDirectoryName(AdminSettingsFile));

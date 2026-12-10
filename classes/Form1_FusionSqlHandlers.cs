@@ -142,7 +142,7 @@ namespace WMSApp
                         {
                             string src = FusionSqlStore.CacheFileFor(FsPod(svc, root));
                             if (!File.Exists(src)) { data = new { success = false, error = "Nothing cached yet for this pod." }; break; }
-                            string dest = AskSavePath("Export schema cache", Path.GetFileName(src), "JSON files (*.json)|*.json");
+                            string dest = await AskSavePathAsync("Export schema cache", Path.GetFileName(src), "JSON files (*.json)|*.json");
                             if (dest == null) { data = new { success = false, cancelled = true }; break; }
                             File.Copy(src, dest, true);
                             data = new { success = true, path = dest };
@@ -167,7 +167,7 @@ namespace WMSApp
                     case "fusionDbExport":
                         {
                             if (!File.Exists(FusionSqlStore.SchemaDbFile)) { data = new { ok = false, error = "No local schema database yet." }; break; }
-                            string dest = AskSavePath("Export schema database", "fusion-schema.db", "SQLite database (*.db)|*.db");
+                            string dest = await AskSavePathAsync("Export schema database", "fusion-schema.db", "SQLite database (*.db)|*.db");
                             if (dest == null) { data = new { ok = false, cancelled = true }; break; }
                             FusionSchemaDb.ExportTo(dest);
                             data = new { ok = true, path = dest };
@@ -178,7 +178,7 @@ namespace WMSApp
                         {
                             string src = null;
                             using (var dlg = new OpenFileDialog { Title = "Import schema database", Filter = "SQLite database (*.db)|*.db|All files (*.*)|*.*" })
-                                if (dlg.ShowDialog(this) == DialogResult.OK) src = dlg.FileName;
+                                if (await ShowDialogLaterAsync(dlg) == DialogResult.OK) src = dlg.FileName;   // never inside the WebView2 handler (crash)
                             if (src == null) { data = new { ok = false, cancelled = true }; break; }
                             FusionSchemaDb.ImportFrom(src);
                             data = FusionSchemaDb.Info();
@@ -339,10 +339,11 @@ namespace WMSApp
             return new { ok = true, via = "folder", folder = dir };
         }
 
-        private string AskSavePath(string title, string fileName, string filter)
+        /// <summary>A Save dialog for the page's request — opened from the message queue, never inside the WebView2 handler (crash).</summary>
+        private async Task<string> AskSavePathAsync(string title, string fileName, string filter)
         {
             using (var dlg = new SaveFileDialog { Title = title, FileName = fileName, Filter = filter, OverwritePrompt = true })
-                return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileName : null;
+                return await ShowDialogLaterAsync(dlg) == DialogResult.OK ? dlg.FileName : null;
         }
     }
 }

@@ -351,7 +351,7 @@ namespace WMSApp
                             Title = "Save the report output"
                         })
                         {
-                            if (dlg.ShowDialog(this) == DialogResult.OK) target = dlg.FileName;
+                            if (await ShowDialogLaterAsync(dlg) == DialogResult.OK) target = dlg.FileName;   // never inside the WebView2 handler (crash)
                         }
                         if (target == null) { data = new { ok = true, cancelled = true }; break; }
                         File.Copy(f, target, true);

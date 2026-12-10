@@ -14,6 +14,11 @@ namespace WMSApp
     /// this app's WebView2 opened the file as a bare new tab without a Close control.
     ///   saveFileAs  { fileName, base64, filter?, title? }  → saveFileAsResponse { ok, path, bytes } | { ok: false, cancelled: true } | { ok: false, error }
     ///   revealFile  { path }                                → opens Explorer with that file selected (only a file this action saved before)
+    ///   hostCaps    {}                                      → hostCapsResponse { saveDialog: "deferred" } at once (an exe built before
+    ///                                                         this fix never answers, so a page knows not to ask it for a dialog)
+    /// The Save dialog is NOT opened inside WebView2's WebMessageReceived handler: a modal dialog's message loop there
+    /// re-enters the control and the whole app crashes (it did on Onhand and Lots › Excel). ShowDialogLaterAsync runs
+    /// every dialog a page asks for from the message queue, after the handler has returned.
     /// </summary>
     public partial class Form1
     {
@@ -30,6 +35,33 @@ namespace WMSApp
             n = string.Join("_", n.Split(Path.GetInvalidFileNameChars())).Trim(' ', '.');
             if (n.Length > 150) n = n.Substring(0, 150);
             return string.IsNullOrWhiteSpace(n) ? fallback : n;
+        }
+
+        /// <summary>
+        /// Shows a file / folder dialog from the message queue instead of inside the WebView2 event handler that asked
+        /// for it. WebView2 does not allow a modal dialog in its own event handlers: the dialog's nested message loop
+        /// re-enters the control and the app crashes. Await it from the handler — the handler then returns at once and
+        /// the dialog opens right after; the code after the await carries on on the UI thread with the answer.
+        /// </summary>
+        internal Task<DialogResult> ShowDialogLaterAsync(CommonDialog dlg)
+        {
+            var tcs = new TaskCompletionSource<DialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    try { tcs.TrySetResult(dlg.ShowDialog(this)); }
+                    catch (Exception ex) { tcs.TrySetException(ex); }
+                }));
+            }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+            return tcs.Task;
+        }
+
+        /// <summary>What this exe can do that an older one could not — answered at once, so a page can tell (an older exe never answers).</summary>
+        private void HandleHostCaps(WebView2 wv, string requestId)
+        {
+            PostWebViewMessage(wv, JsonSerializer.Serialize(new { action = "hostCapsResponse", requestId, data = new { ok = true, saveDialog = "deferred" } }));
         }
 
         private async Task HandleSaveFileAs(WebView2 wv, JsonElement root, string requestId)
@@ -63,7 +95,7 @@ namespace WMSApp
                     InitialDirectory = Directory.Exists(downloads) ? downloads : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
                 })
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK) path = dlg.FileName;
+                    if (await ShowDialogLaterAsync(dlg) == DialogResult.OK) path = dlg.FileName;
                 }
 
                 if (path == null) data = new { ok = false, cancelled = true };

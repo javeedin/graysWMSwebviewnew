@@ -1816,6 +1816,10 @@ navPanel.Controls.Add(wmsDevButton);
                                     HandleRevealFile(root);
                                     break;
 
+                                case "hostCaps":                // what this exe can do (Form1_FileSaveHandlers.cs) — an older exe never answers
+                                    HandleHostCaps(wv, requestId);
+                                    break;
+
                                 case "executeOracleFusionPost":
                                     await HandleOracleFusionPostRequest(wv, messageJson, requestId);
                                     break;
@@ -2339,7 +2343,7 @@ navPanel.Controls.Add(wmsDevButton);
 
                                 // Admin module (admin/index.html)
                                 case var adminAction when IsAdminAction(adminAction):
-                                    HandleAdminAction(wv, action, root, requestId);
+                                    await HandleAdminAction(wv, action, root, requestId);
                                     break;
 
                                 // Data Loading module (dataload/index.html)

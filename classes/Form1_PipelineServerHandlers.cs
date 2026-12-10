@@ -93,7 +93,7 @@ namespace WMSApp
                         {
                             using var dlg = new FolderBrowserDialog { Description = "Select the pipeline-server folder (the one with setup.ps1 and the pipeline_server folder)", UseDescriptionForTitle = true };
                             if (dir != null) dlg.SelectedPath = dir;
-                            if (dlg.ShowDialog(this) == DialogResult.OK)
+                            if (await ShowDialogLaterAsync(dlg) == DialogResult.OK)   // never inside the WebView2 handler (crash)
                             {
                                 if (!IsPipeSrvFolder(dlg.SelectedPath)) { data = new { ok = false, error = "That folder has no pipeline_server\\__main__.py — pick the pipeline-server folder." }; break; }
                                 Directory.CreateDirectory(Path.GetDirectoryName(PipeSrvSettingsFile));
