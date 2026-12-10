@@ -1,24 +1,26 @@
 // ============================================================================
-// ONHAND AND LOTS — Trip Management › "Onhand and Lots" tab (always there, the tab the WMS opens on).
+// ONHAND AND LOTS — a WMS page of its own (menu item and pinned page tab before Trip Management; the page the WMS opens on).
 // What is on hand in Oracle Fusion per item × subinventory × locator × lot, with each lot's dates and expiry status,
 // read with ONE read-only Fusion SQL query (INV_ONHAND_QUANTITIES_DETAIL × INV_ORG_PARAMETERS × EGP_SYSTEM_ITEMS_VL
 // × INV_LOT_NUMBERS) through the app's BI Publisher runner (host action fusionSqlExecute, credentials "application":
 // the same ARMODULE/fusion integration user the host puts on every Fusion REST call, on the pod of the WMS toolbar).
 // Parameters (shared by both views): Organization (required), Subinventory, Item, Lot number, Expires before —
-// they fill {{P_ORG_CODE}} {{P_SUBINVENTORY}} {{P_ITEM_NUMBER}} {{P_LOT_NUMBER}} {{P_EXPIRES_BEFORE}} as SQL literals
+// they fill {{P_ORG_CODE}} {{P_SUBINVENTORY}} {{P_ITEM_NUMBER}} {{P_ITEM_TEXT}} {{P_LOT_NUMBER}} {{P_EXPIRES_BEFORE}} as SQL literals
+// (Item: picked from the list = that item number exactly; typed text = every item whose number or description contains it)
 // (NULL when empty). The organization / subinventory / item lists come from small Fusion SQL lookups, kept on this PC.
 //   Dashboard  KPI tiles, quantity by expiry status, expiry timeline by month, on hand by subinventory, top items,
 //              stock age, expiring soonest / expired lists — every bar, tile and row opens the grid filtered to it
 //   Grid       DevExtreme grid of every row (filter row, header filter, search, group by, column chooser, totals),
 //              status chips, quick grouping, Excel through the app's Save dialog
-// The WMS opens on this tab; the automatic Fetch Trips of the start (not a person's click) no longer switches to
-// the Trips results. With an organization remembered the query runs by itself when the WMS opens (switch "Run when
+// The WMS opens on this page (index.html marks its menu item active; wms/page-tabs.js pins its tab first). Trip
+// Management then reads its trips the first time it is opened (app.js only reads them by itself when it is the page
+// on screen at start). With an organization remembered the query runs by itself when the WMS opens (switch "Run when
 // the WMS opens"). </> SQL shows the query exactly as run, its parameters, rows and time.
-// window.WmsOnhandLots = {show, run, view, drill, clearDrill, excel, sql, state}.
+// window.WmsOnhandLots = {open, show, run, view, drill, clearDrill, excel, sql, state}.
 // ============================================================================
 (function () {
     'use strict';
-    var TAB = 'onhand-lots', PANE = 'trip-onhand-lots-tab', ROOT = 'onhand-lots-root';
+    var PAGE = 'onhand-lots', ROOT = 'onhand-lots-root';
     var MAX_ROWS = 50000, RUN_MS = 300000, LIST_DAYS = 7;
     var STATUS = [
         { id: 'EXPIRED', label: 'Expired', color: '#dc3c3d', icon: 'fa-circle-xmark', cls: 'red' },
@@ -65,6 +67,7 @@
         '           AND ln.lot_number         = ooq.lot_number',
         'WHERE  NVL({{P_ORG_CODE}}, ip.organization_code)   = ip.organization_code',
         'AND    NVL({{P_ITEM_NUMBER}}, itm.item_number)     = itm.item_number',
+        'AND    ({{P_ITEM_TEXT}} IS NULL OR UPPER(itm.item_number) LIKE {{P_ITEM_TEXT}} OR UPPER(itm.description) LIKE {{P_ITEM_TEXT}})',
         'AND    NVL({{P_SUBINVENTORY}}, ooq.subinventory_code) = ooq.subinventory_code',
         "AND    NVL({{P_LOT_NUMBER}}, NVL(ooq.lot_number,'X')) = NVL(ooq.lot_number,'X')",
         'AND    (ln.expiration_date IS NULL',
@@ -94,10 +97,10 @@
         ];
     }
     function itemSql(org, text) {
-        var t = String(text).toUpperCase().replace(/[%_]/g, '');
+        var t = likeOf(String(text).replace(/[%_]/g, ''));
         return ['SELECT * FROM (SELECT itm.item_number ITEM_NUMBER, itm.description DESCRIPTION FROM fusion.egp_system_items_vl itm ' +
             'JOIN fusion.inv_org_parameters ip ON ip.organization_id = itm.organization_id WHERE ip.organization_code = ' + lit(org) +
-            ' AND (UPPER(itm.item_number) LIKE ' + lit(t + '%') + ' OR UPPER(itm.description) LIKE ' + lit('%' + t + '%') + ')' +
+            ' AND (UPPER(itm.item_number) LIKE ' + lit(t) + ' OR UPPER(itm.description) LIKE ' + lit(t) + ')' +
             ' ORDER BY itm.item_number) WHERE ROWNUM <= 25'];
     }
 
@@ -194,9 +197,11 @@
     var AGES = ['0–30 days', '31–90 days', '91–180 days', '181–365 days', 'Over 1 year', 'Not known'];
     function ageBand(d) { return d == null ? AGES[5] : d <= 30 ? AGES[0] : d <= 90 ? AGES[1] : d <= 180 ? AGES[2] : d <= 365 ? AGES[3] : AGES[4]; }
 
+    /** Typed item text as a LIKE pattern: upper case, anywhere, words in order ("heineken can" → %HEINEKEN%CAN%), * = anything. */
+    function likeOf(t) { t = String(t || '').trim().toUpperCase().replace(/\*/g, '%').replace(/\s+/g, '%'); return t ? ('%' + t + '%').replace(/%+/g, '%') : ''; }
     /** The query with the parameters filled in as SQL literals (NULL when empty). */
     function fill(p) {
-        var v = { P_ORG_CODE: p.org === '*' ? '' : p.org, P_SUBINVENTORY: p.sub, P_ITEM_NUMBER: p.item, P_LOT_NUMBER: p.lot, P_EXPIRES_BEFORE: p.exp };
+        var v = { P_ORG_CODE: p.org === '*' ? '' : p.org, P_SUBINVENTORY: p.sub, P_ITEM_NUMBER: p.itemExact ? p.item : '', P_ITEM_TEXT: !p.itemExact ? likeOf(p.item) : '', P_LOT_NUMBER: p.lot, P_EXPIRES_BEFORE: p.exp };
         return SQL_TEMPLATE.replace(/\{\{(P_[A-Z_]+)\}\}/g, function (m, k) { var x = String(v[k] == null ? '' : v[k]).trim(); return x ? lit(x) : 'NULL'; });
     }
 
@@ -205,13 +210,13 @@
         pod: '', p: { org: '', sub: '', item: '', lot: '', exp: '' }, rows: null, busy: false, err: '', at: '', ms: 0, capped: false,
         sql: '', ran: null, seq: 0, t0: 0, tick: null,
         view: ls('wms.ol.view') === 'grid' ? 'grid' : 'dash', status: '', drill: null, group: '',
-        orgs: [], orgsBusy: false, orgsErr: '', subs: [], subsBusy: false, sugSeq: 0,
-        grid: null, charts: {}, stay: true, built: false, autoDone: false
+        why: null, sugIdx: -1, orgs: [], orgsBusy: false, orgsErr: '', subs: [], subsBusy: false, sugSeq: 0,
+        grid: null, charts: {}, built: false, autoDone: false, tripsRead: false
     };
     function auto() { var a = ls('wms.ol.auto'); return a !== false; }
     function loadParams() {
         var p = ls('wms.ol.params.' + S.pod) || {};
-        S.p = { org: p.org || '', sub: p.sub || '', item: p.item || '', lot: p.lot || '', exp: p.exp || '' };
+        S.p = { org: p.org || '', sub: p.sub || '', item: p.item || '', itemExact: p.itemExact === true, lot: p.lot || '', exp: p.exp || '' };
     }
     function saveParams() { ls('wms.ol.params.' + S.pod, S.p); }
 
@@ -235,7 +240,7 @@
                 '<div class="ol-f"><label>Organization <b>*</b></label><div class="ol-row"><select id="ol-org"></select>' +
                   '<button class="ol-ico" data-ol="lists" title="Read the organizations and subinventories from Fusion again"><i class="fas fa-rotate"></i></button></div></div>' +
                 '<div class="ol-f"><label>Subinventory</label><select id="ol-sub-sel"></select></div>' +
-                '<div class="ol-f ol-item"><label>Item</label><input id="ol-item" type="text" autocomplete="off" placeholder="Item number or description…"><div class="ol-sug" id="ol-sug"></div></div>' +
+                '<div class="ol-f ol-item"><label>Item <span class="ol-mode" id="ol-item-mode"></span></label><input id="ol-item" type="text" autocomplete="off" placeholder="Part of a number or description, e.g. heineken"><div class="ol-sug" id="ol-sug"></div></div>' +
                 '<div class="ol-f"><label>Lot number</label><input id="ol-lot" type="text" autocomplete="off" placeholder="Any lot"></div>' +
                 '<div class="ol-f"><label>Expires before</label><input id="ol-exp" type="date"></div>' +
                 '<div class="ol-f ol-act"><button class="ol-btn" id="ol-run" data-ol="run"><i class="fas fa-play"></i> Run</button>' +
@@ -256,30 +261,53 @@
         el.querySelector('#ol-exp').addEventListener('change', function () { S.p.exp = this.value; saveParams(); });
         el.querySelector('#ol-auto').addEventListener('change', function () { ls('wms.ol.auto', this.checked); });
         var item = el.querySelector('#ol-item');
-        item.addEventListener('input', function () { S.p.item = this.value.trim(); saveParams(); suggest(this.value); });
-        item.addEventListener('focus', function () { if (this.value.trim().length >= 2) suggest(this.value); });
-        item.addEventListener('blur', function () { setTimeout(function () { var s = document.getElementById('ol-sug'); if (s) s.style.display = 'none'; }, 180); });
-        ['ol-item', 'ol-lot', 'ol-exp'].forEach(function (id) {
-            el.querySelector('#' + id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); var s = document.getElementById('ol-sug'); if (s) s.style.display = 'none'; WOL.run(); } });
+        item.addEventListener('input', function () { S.p.item = this.value.trim(); S.p.itemExact = false; saveParams(); paintItemMode(); suggest(this.value); });
+        item.addEventListener('focus', function () { if (this.value.trim().length >= 2 && !S.p.itemExact) suggest(this.value); });
+        item.addEventListener('blur', function () { setTimeout(function () { if (document.activeElement !== item) hideSug(); }, 150); });
+        // the list keeps the focus in the box: a click (however slow) picks, the wheel / scrollbar scroll it
+        el.querySelector('#ol-sug').addEventListener('mousedown', function (e) { e.preventDefault(); });
+        item.addEventListener('keydown', function (e) {
+            var box = document.getElementById('ol-sug'), open = box && box.style.display === 'block', opts = open ? box.querySelectorAll('.ol-sug-i') : [];
+            if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && opts.length) {
+                e.preventDefault();
+                S.sugIdx = e.key === 'ArrowDown' ? Math.min(opts.length - 1, S.sugIdx + 1) : Math.max(-1, S.sugIdx - 1);
+                opts.forEach(function (o, i) { o.classList.toggle('on', i === S.sugIdx); });
+                if (S.sugIdx >= 0) opts[S.sugIdx].scrollIntoView({ block: 'nearest' });
+                return;
+            }
+            if (e.key === 'Escape' && open) { e.preventDefault(); hideSug(); return; }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                var o = open && S.sugIdx >= 0 ? opts[S.sugIdx] : null;
+                if (o) { pickItem(o.dataset.olPick, o.dataset.olExact === '1'); return; }
+                hideSug(); WOL.run();
+            }
+        });
+        ['ol-lot', 'ol-exp'].forEach(function (id) {
+            el.querySelector('#' + id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); hideSug(); WOL.run(); } });
         });
         return true;
     }
     function onClick(e) {
-        var t = e.target.closest('[data-ol],[data-ol-view],[data-ol-status],[data-ol-group],[data-ol-drill],[data-ol-pick]');
+        var t = e.target.closest('[data-ol],[data-ol-view],[data-ol-status],[data-ol-group],[data-ol-drill],[data-ol-pick],[data-ol-sub]');
         if (!t) return;
         if (t.dataset.olView) { WOL.view(t.dataset.olView); return; }
         if (t.dataset.olStatus != null) { S.status = S.status === t.dataset.olStatus ? '' : t.dataset.olStatus; paintBody(); return; }
         if (t.dataset.olGroup != null) { S.group = S.group === t.dataset.olGroup ? '' : t.dataset.olGroup; applyGroup(); paintGroupBtns(); return; }
         if (t.dataset.olDrill) { var d = JSON.parse(t.dataset.olDrill); WOL.drill(d.f, d.v, d.l); return; }
-        if (t.dataset.olPick != null) { var it = document.getElementById('ol-item'); it.value = t.dataset.olPick; S.p.item = t.dataset.olPick; saveParams(); document.getElementById('ol-sug').style.display = 'none'; return; }
+        if (t.dataset.olSub != null) { S.p.sub = t.dataset.olSub; saveParams(); paintParams(); WOL.run(); return; }
+        if (t.dataset.olPick != null) { pickItem(t.dataset.olPick, t.dataset.olExact === '1'); return; }
         var a = t.dataset.ol;
         if (a === 'run') WOL.run();
-        else if (a === 'clear') { S.p.sub = ''; S.p.item = ''; S.p.lot = ''; S.p.exp = ''; saveParams(); paintParams(); }
+        else if (a === 'clear') { S.p.sub = ''; S.p.item = ''; S.p.itemExact = false; S.p.lot = ''; S.p.exp = ''; saveParams(); paintParams(); }
         else if (a === 'lists') { loadOrgs(true); loadSubs(true); }
         else if (a === 'sql') WOL.sql();
         else if (a === 'excel') WOL.excel();
         else if (a === 'undrill') WOL.clearDrill();
         else if (a === 'retry') WOL.run();
+        else if (a === 'why') why();
+        else if (a === 'allsubs') { S.p.sub = ''; saveParams(); paintParams(); WOL.run(); }
+        else if (a === 'whysql') { var st = S.why && S.why.steps[+t.dataset.i]; if (st) { try { navigator.clipboard.writeText(st.sql).then(function () { note('SQL copied', 'success'); }); } catch (x) { /* no clipboard */ } } }
     }
 
     // ─── parameters ────────────────────────────────────────────────────────────
@@ -299,6 +327,7 @@
         if (S.p.sub && !S.subs.some(function (s) { return s.code === S.p.sub; })) so += '<option value="' + esc(S.p.sub) + '">' + esc(S.p.sub) + '</option>';
         sub.innerHTML = so; sub.value = S.p.sub || ''; sub.disabled = !S.p.org || S.p.org === '*';
         document.getElementById('ol-item').value = S.p.item || '';
+        paintItemMode();
         document.getElementById('ol-lot').value = S.p.lot || '';
         document.getElementById('ol-exp').value = S.p.exp || '';
         document.getElementById('ol-auto').checked = auto();
@@ -331,20 +360,36 @@
     }
     /** Item suggestions: the items of the rows on screen at once, then the organization's items from Fusion. */
     var sugTimer = null;
+    function hideSug() { var b = document.getElementById('ol-sug'); if (b) b.style.display = 'none'; S.sugIdx = -1; }
+    /** Item chosen in the list: one item number exactly, or the typed text as "every item containing it". */
+    function pickItem(v, exact) {
+        var it = document.getElementById('ol-item');
+        S.p.item = String(v || '').trim(); S.p.itemExact = !!exact && !!S.p.item;
+        if (it) { it.value = S.p.item; it.focus(); }
+        saveParams(); paintItemMode(); hideSug();
+    }
+    function paintItemMode() {
+        var m = document.getElementById('ol-item-mode'); if (!m) return;
+        m.className = 'ol-mode' + (S.p.item ? (S.p.itemExact ? ' exact' : ' like') : '');
+        m.textContent = !S.p.item ? '' : S.p.itemExact ? 'this item' : 'contains';
+        m.title = !S.p.item ? '' : S.p.itemExact ? 'Only item ' + S.p.item + ' — type to search again' : 'Every item whose number or description contains "' + S.p.item + '" (words in order, * = anything)';
+    }
     function suggest(text) {
         var box = document.getElementById('ol-sug'); if (!box) return;
         text = String(text || '').trim();
         clearTimeout(sugTimer);
         if (text.length < 2) { box.style.display = 'none'; return; }
-        var q = text.toUpperCase(), seen = {}, local = [];
+        var re = new RegExp(text.toUpperCase().split(/[\s*]+/).filter(Boolean).map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('.*')), seen = {}, local = [];
         (S.rows || []).forEach(function (r) {
             if (seen[r.item_number] || local.length >= 8) return;
-            if (r.item_number.toUpperCase().indexOf(q) === 0 || String(r.item_description).toUpperCase().indexOf(q) >= 0) { seen[r.item_number] = 1; local.push({ n: r.item_number, d: r.item_description }); }
+            if (re.test(r.item_number.toUpperCase()) || re.test(String(r.item_description).toUpperCase())) { seen[r.item_number] = 1; local.push({ n: r.item_number, d: r.item_description }); }
         });
         var my = ++S.sugSeq;
         function draw(list, more) {
             if (my !== S.sugSeq) return;
-            box.innerHTML = (list.length ? list.map(function (x) { return '<div class="ol-sug-i" data-ol-pick="' + esc(x.n) + '"><b>' + esc(x.n) + '</b> <span>' + esc(x.d) + '</span></div>'; }).join('') : '') +
+            S.sugIdx = -1;
+            box.innerHTML = '<div class="ol-sug-i all" data-ol-pick="' + esc(text) + '" data-ol-exact="0"><i class="fas fa-magnifying-glass"></i> Every item containing <b>' + esc(text) + '</b> <span>— number or description · Enter</span></div>' +
+                (list.length ? list.map(function (x) { return '<div class="ol-sug-i" data-ol-pick="' + esc(x.n) + '" data-ol-exact="1" title="' + esc(x.n + ' — ' + x.d) + '"><b>' + esc(x.n) + '</b> <span>' + esc(x.d) + '</span></div>'; }).join('') : '') +
                 (more ? '<div class="ol-sug-m"><i class="fas fa-spinner fa-spin"></i> ' + esc(more) + '</div>' : (!list.length ? '<div class="ol-sug-m">No item matches</div>' : ''));
             box.style.display = 'block';
         }
@@ -376,9 +421,10 @@
             (S.at ? ' · read ' + esc(S.at) + (S.ms ? ' in ' + fmt(S.ms / 1000, 1) + ' s' : '') : '') + (S.capped ? ' · <span class="ol-warn">first ' + fmt(MAX_ROWS, 0) + ' rows only — narrow the search</span>' : '');
     }
     var WOL = window.WmsOnhandLots = {
-        /** Open the tab (draws it; the first time with an organization remembered and "Run when the WMS opens" on, runs the query). */
+        /** Go to the page (the WMS navigation; its tab opens and show() draws it). */
+        open: function () { if (typeof window.navigateToPage === 'function') window.navigateToPage(PAGE, true); else WOL.show(); },
+        /** Draw the page (the first time with an organization remembered and "Run when the WMS opens" on, runs the query). */
         show: function (fromStart) {
-            activate(); S.stay = true;
             if (!shell()) return;
             var p0 = pod();
             if (p0 !== S.pod) { S.pod = p0; loadParams(); S.rows = null; S.ran = null; S.err = ''; S.drill = null; loadOrgs(false); loadSubs(false); }
@@ -414,7 +460,7 @@
         clearDrill: function () { S.drill = null; paintViews(); paintBody(); },
         excel: excel,
         sql: showSql,
-        state: function () { return { pod: S.pod, params: S.p, ran: S.ran, rows: S.rows, busy: S.busy, err: S.err, view: S.view, status: S.status, drill: S.drill, sql: S.sql, orgs: S.orgs, subs: S.subs, capped: S.capped, stay: S.stay, built: S.built, autoDone: S.autoDone, charts: Object.keys(S.charts) }; }
+        state: function () { return { pod: S.pod, params: S.p, ran: S.ran, rows: S.rows, busy: S.busy, err: S.err, view: S.view, status: S.status, drill: S.drill, sql: S.sql, orgs: S.orgs, subs: S.subs, capped: S.capped, built: S.built, autoDone: S.autoDone, tripsRead: S.tripsRead, charts: Object.keys(S.charts) }; }
     };
 
     // ─── views ─────────────────────────────────────────────────────────────────
@@ -443,7 +489,94 @@
                 'The dashboard and the grid show every item × subinventory × locator × lot with its expiry.</div></div>';
             return;
         }
+        if (!S.rows.length) { dropGrid(); paintEmpty(body); return; }
         if (S.view === 'grid') paintGrid(body); else { dropGrid(); paintDash(body); }
+    }
+
+    // ─── no rows: what Fusion holds after each filter ─────────────────────────
+    /** The empty result: the parameters as sent, "Why no rows?" and, once asked, the counts per filter. */
+    function paintEmpty(body) {
+        var p = S.ran || S.p, used = [['Organization', p.org === '*' ? 'all' : p.org], ['Subinventory', p.sub], [p.itemExact ? 'Item' : 'Items containing', p.item], ['Lot', p.lot], ['Expires before', p.exp]]
+            .filter(function (x) { return x[1]; }).map(function (x) { return x[0] + ' <b>' + esc(x[1]) + '</b>'; }).join(' · ');
+        body.innerHTML = '<div class="ol-empty"><i class="fas fa-box-open"></i><div><b>Nothing on hand</b></div>' +
+            '<div class="ol-dim">Fusion answered with no rows for ' + used + '. Empty boxes are not filters — they are sent as NULL, which means <i>all</i>.</div>' +
+            '<div class="ol-acts"><button class="ol-btn" data-ol="why"><i class="fas fa-magnifying-glass-chart"></i> Why no rows?</button>' +
+            (p.sub ? '<button class="ol-btn light" data-ol="allsubs"><i class="fas fa-layer-group"></i> Run for all subinventories</button>' : '') + '</div>' +
+            '<div id="ol-why"></div></div>';
+        if (S.why && S.why.key === whyKey()) paintWhy();
+    }
+    function whyKey() { var p = S.ran || S.p; return [S.pod, p.org, p.sub, p.item, p.lot, p.exp].join('|'); }
+    /** The checks: on-hand records of the organization, then each filter of the query added in turn, then the query itself. */
+    function whySteps() {
+        var p = S.ran || S.p, org = p.org === '*' ? '' : p.org;
+        var from = 'FROM   fusion.inv_onhand_quantities_detail ooq\n       JOIN fusion.inv_org_parameters ip ON ip.organization_id = ooq.organization_id';
+        var item = '\n       JOIN fusion.egp_system_items_vl itm ON itm.inventory_item_id = ooq.inventory_item_id AND itm.organization_id = ooq.organization_id';
+        var lot = '\n       LEFT JOIN fusion.inv_lot_numbers ln ON ln.organization_id = ooq.organization_id AND ln.inventory_item_id = ooq.inventory_item_id AND ln.lot_number = ooq.lot_number';
+        var sel = 'SELECT COUNT(*) AS n, SUM(ooq.primary_transaction_quantity) AS q\n', w = [], steps = [], joins = '';
+        function add(label, hint) { steps.push({ label: label, hint: hint, sql: sel + from + joins + (w.length ? '\nWHERE  ' + w.join('\nAND    ') : '') }); }
+        if (org) w.push('ip.organization_code = ' + lit(org));
+        add(org ? 'On-hand records in organization ' + org : 'On-hand records in every organization', 'Nothing here: Fusion has no on-hand quantity in this organization at all.');
+        if (p.sub) { w.push('ooq.subinventory_code = ' + lit(p.sub)); add('+ subinventory ' + p.sub, 'Nothing in this subinventory — see where the stock is below.'); }
+        joins += item; add('+ joined to the item master (EGP_SYSTEM_ITEMS_VL)', 'The records do not match an item of this organization in the item master.');
+        if (p.item && p.itemExact) { w.push('itm.item_number = ' + lit(p.item)); add('+ item ' + p.item, 'No on-hand record of this item here.'); }
+        else if (p.item) { var lk = lit(likeOf(p.item)); w.push('(UPPER(itm.item_number) LIKE ' + lk + ' OR UPPER(itm.description) LIKE ' + lk + ')'); add('+ items containing "' + p.item + '"', 'No item here has this text in its number or description.'); }
+        joins += lot;
+        if (p.lot) { w.push("NVL(ooq.lot_number, 'X') = " + lit(p.lot)); add('+ lot ' + p.lot, 'No record of this lot number here.'); }
+        if (p.exp) { w.push("(ln.expiration_date IS NULL OR ln.expiration_date <= TO_DATE(" + lit(p.exp) + ", 'YYYY-MM-DD'))"); add('+ expires before ' + p.exp, 'Every lot here expires after this date.'); }
+        steps.push({ label: 'The query (lines whose net quantity is not 0)', final: true, hint: 'There are records, but each line nets to 0 (receipts and issues cancel out) — the query leaves those out.',
+            sql: 'SELECT COUNT(*) AS n, SUM(onhand_primary_qty) AS q FROM (\n' + fill(p) + '\n)' });
+        return steps;
+    }
+    function why() {
+        var steps = whySteps(), key = whyKey(), p = S.ran || S.p, org = p.org === '*' ? '' : p.org;
+        var my = S.why = { key: key, steps: steps, subs: null, subsErr: '', busy: true };
+        steps.forEach(function (st) { st.state = 'wait'; });
+        paintWhy();
+        var i = 0;
+        function next() {
+            if (S.why !== my) return Promise.resolve();
+            if (i >= steps.length) return Promise.resolve();
+            var st = steps[i++]; st.state = 'run'; paintWhy();
+            var t0 = Date.now();
+            return fsql(st.sql, 5, 180000).then(function (r) {
+                var x = r.rows[0] || {}; st.n = num(x.N) || 0; st.q = num(x.Q); st.ms = Date.now() - t0; st.state = 'ok';
+            }, function (e) { st.state = 'err'; st.err = e.message || String(e); }).then(function () { paintWhy(); return next(); });
+        }
+        var subSql = 'SELECT ooq.subinventory_code AS s, COUNT(*) AS n, SUM(ooq.primary_transaction_quantity) AS q\n' +
+            'FROM   fusion.inv_onhand_quantities_detail ooq\n       JOIN fusion.inv_org_parameters ip ON ip.organization_id = ooq.organization_id\n' +
+            (org ? 'WHERE  ip.organization_code = ' + lit(org) + '\n' : '') +
+            'GROUP BY ooq.subinventory_code\nHAVING SUM(ooq.primary_transaction_quantity) <> 0\nORDER BY 3 DESC';
+        my.subSql = subSql;
+        return next().then(function () {
+            if (S.why !== my) return;
+            return fsql(subSql, 40, 180000).then(function (r) { my.subs = r.rows; }, function (e) { my.subsErr = e.message || String(e); });
+        }).then(function () { if (S.why !== my) return; my.busy = false; paintWhy(); });
+    }
+    function paintWhy() {
+        var box = document.getElementById('ol-why'), W = S.why; if (!box || !W) return;
+        var p = S.ran || S.p, stop = -1;
+        W.steps.forEach(function (st, k) { if (stop < 0 && st.state === 'ok' && !st.n) stop = k; });
+        var h = '<div class="ol-why"><div class="ol-why-h"><i class="fas fa-magnifying-glass-chart"></i> What Fusion ' + esc(S.pod) + ' holds after each filter' + (W.busy ? ' <i class="fas fa-spinner fa-spin"></i>' : '') + '</div><table class="ol-why-t"><tbody>';
+        W.steps.forEach(function (st, k) {
+            var cls = k === stop ? ' class="stop"' : '', val;
+            if (st.state === 'ok') val = '<b>' + fmt(st.n, 0) + '</b> ' + (st.final ? 'lines' : 'records') + (st.q != null ? ' · qty ' + fmt(st.q) : '') + ' <span class="ol-dim">' + fmt(st.ms / 1000, 1) + ' s</span>';
+            else if (st.state === 'run') val = '<i class="fas fa-spinner fa-spin"></i> counting…';
+            else if (st.state === 'err') val = '<span class="ol-warn">' + esc(st.err) + '</span>';
+            else val = '<span class="ol-dim">waiting</span>';
+            h += '<tr' + cls + '><td>' + (k === stop ? '<i class="fas fa-circle-xmark"></i> ' : st.state === 'ok' ? '<i class="fas fa-check"></i> ' : '') + esc(st.label) + '</td><td>' + val + '</td>' +
+                '<td><a data-ol="whysql" data-i="' + k + '" title="Copy this check\'s SQL"><i class="fas fa-copy"></i></a></td></tr>';
+            if (k === stop) h += '<tr class="hint"><td colspan="3"><i class="fas fa-lightbulb"></i> ' + esc(st.hint) + '</td></tr>';
+        });
+        h += '</tbody></table>';
+        if (W.subs) {
+            var org = p.org === '*' ? 'every organization' : p.org;
+            h += '<div class="ol-why-h sm">Subinventories with stock in ' + esc(org) + (W.subs.length ? ' — click one to run it' : '') + '</div>';
+            h += W.subs.length ? '<div class="ol-subs">' + W.subs.map(function (r) {
+                var on = p.sub && String(r.S) === p.sub;
+                return '<button class="ol-subchip' + (on ? ' on' : '') + '" data-ol-sub="' + esc(r.S) + '"><b>' + esc(r.S) + '</b> ' + big(num(r.Q)) + ' <span>' + fmt(num(r.N), 0) + ' rec.</span></button>';
+            }).join('') + '</div>' : '<div class="ol-dim">None — Fusion has no stock in ' + esc(org) + ' that the app\'s integration user can read.</div>';
+        } else if (W.subsErr) h += '<div class="ol-warn">Could not list the subinventories: ' + esc(W.subsErr) + '</div>';
+        box.innerHTML = h + '</div>';
     }
 
     function rowsInView() {
@@ -458,7 +591,7 @@
     function drillAttr(f, v, l) { return ' data-ol-drill="' + esc(JSON.stringify({ f: f, v: v, l: l })) + '"'; }
     function paintDash(body) {
         var rows = rowsInView(), all = S.rows;
-        if (!all.length) { body.innerHTML = '<div class="ol-empty"><i class="fas fa-box-open"></i><div><b>Nothing on hand</b></div><div class="ol-dim">Fusion has no on-hand quantity for these parameters.</div></div>'; return; }
+        if (!all.length) { paintEmpty(body); return; }
         var uoms = {}, items = {}, lots = {}, subs = {}, locs = {}, noLot = 0, total = 0, oldest = null;
         var byStatus = {}; STATUS.forEach(function (s) { byStatus[s.id] = { qty: 0, lots: {}, rows: 0 }; });
         rows.forEach(function (r) {
@@ -703,7 +836,7 @@
         var old = document.getElementById('ol-sqldlg'); if (old) old.remove();
         var d = document.createElement('div');
         d.id = 'ol-sqldlg'; d.className = 'ol-ov';
-        var params = [['P_ORG_CODE', p.org === '*' ? '' : p.org], ['P_SUBINVENTORY', p.sub], ['P_ITEM_NUMBER', p.item], ['P_LOT_NUMBER', p.lot], ['P_EXPIRES_BEFORE', p.exp]];
+        var params = [['P_ORG_CODE', p.org === '*' ? '' : p.org], ['P_SUBINVENTORY', p.sub], ['P_ITEM_NUMBER', p.itemExact ? p.item : ''], ['P_ITEM_TEXT', !p.itemExact ? likeOf(p.item) : ''], ['P_LOT_NUMBER', p.lot], ['P_EXPIRES_BEFORE', p.exp]];
         d.innerHTML = '<div class="ol-dlg"><div class="ol-dh"><i class="fas fa-code"></i> The on-hand query <span class="ol-pod">' + esc(S.pod) + '</span><span class="ol-grow"></span><button class="ol-x" data-x>✕</button></div>' +
             '<div class="ol-db">' +
               '<div class="ol-kv"><b>Runs on</b><span>Fusion SQL — the app\'s BI Publisher query runner on ' + esc(S.pod) + ' (read-only)</span>' +
@@ -728,35 +861,30 @@
     }
 
     // ─── the tab: always there, the one the WMS opens on ───────────────────────
-    function activate() {
-        document.querySelectorAll('#trip-tab-header .tab-item').forEach(function (t) { t.classList.toggle('active', t.dataset.tab === TAB); });
-        document.querySelectorAll('#trip-tab-content .tab-pane').forEach(function (p) { p.classList.toggle('active', p.id === PANE); });
-    }
-    function active() { var p = document.getElementById(PANE); return !!(p && p.classList.contains('active')); }
+    /** The page is on screen. */
+    function active() { var p = document.getElementById(PAGE); return !!(p && p.style.display !== 'none' && p.offsetParent !== null); }
     function wire() {
-        var tab = document.querySelector('.tab-item[data-tab="' + TAB + '"]');
-        if (tab && !tab.__ol) { tab.__ol = true; tab.addEventListener('click', function () { WOL.show(); }); }
-        // A person's click decides: on another tab or on Fetch Trips the WMS follows them; the automatic Fetch Trips of the
-        // start (a script's click, isTrusted false) shows its Trips results without leaving this tab.
-        document.addEventListener('click', function (e) {
-            if (!e.isTrusted) return;
-            var t = e.target.closest && e.target.closest('#trip-tab-header .tab-item, #fetch-trips-btn');
-            if (!t) return;
-            S.stay = t.dataset && t.dataset.tab === TAB;
-        }, true);
+        // Fetch Trips has run (the button of Trip Management, a person's click or a script's)
+        document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('#fetch-trips-btn')) S.tripsRead = true; }, true);
+        // The WMS navigation: this page shown → draw it; Trip Management opened for the first time → read its trips
+        // (app.js reads them by itself only when Trip Management is the page on screen at start, and the WMS opens here now)
         (function hook(n) {
-            var orig = window.openTripManagementTab;
-            if (typeof orig !== 'function') { if (n < 40) setTimeout(function () { hook(n + 1); }, 250); return; }
+            var orig = window.navigateToPage;
+            if (typeof orig !== 'function') { if (n < 200) setTimeout(function () { hook(n + 1); }, 50); return; }
             if (orig.__ol) return;
-            var wrapped = function () {
+            var wrapped = function (pageId) {
                 var r = orig.apply(this, arguments);
-                if (S.stay && document.getElementById(PANE)) { if (S.built && !S.autoDone) WOL.show(true); else activate(); }
+                if (pageId === PAGE) { if (S.built) WOL.show(); }
+                else if (pageId === 'trip-management' && !S.tripsRead) {
+                    var b = document.getElementById('fetch-trips-btn'), prompt = window.WmsTripDatePrompt && WmsTripDatePrompt.state && WmsTripDatePrompt.state().open;
+                    if (b && !b.disabled && !prompt) setTimeout(function () { if (!S.tripsRead && !b.disabled) b.click(); }, 0);
+                }
                 return r;
             };
             wrapped.__ol = true;
-            window.openTripManagementTab = wrapped;
+            window.navigateToPage = wrapped;
         })(0);
-        // The toolbar's instance changes → this tab reads the lists of that pod; the rows of the other pod go
+        // The toolbar's instance changes → this page reads the lists of that pod; the rows of the other pod go
         var disp = document.getElementById('current-instance-display');
         if (disp && window.MutationObserver) new MutationObserver(function () { if (S.built && pod() !== S.pod && active()) WOL.show(); }).observe(disp, { childList: true, characterData: true, subtree: true });
         // First paint once the login has shown the page (the instance is known then)
@@ -764,8 +892,7 @@
         (function ready() {
             if (document.body.classList.contains('auth-pending') && Date.now() - t0 < 600000) { setTimeout(ready, 500); return; }
             S.built = true;
-            // nobody has clicked another tab yet (S.stay) → this tab is the one on screen, even when the start's Fetch Trips got in first
-            if (active() || S.stay) WOL.show(true); else { shell(); }
+            if (active()) WOL.show(true); else shell();
         })();
     }
     var rz = null;

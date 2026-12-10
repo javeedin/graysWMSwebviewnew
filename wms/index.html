@@ -170,7 +170,12 @@
 
     <div class="container">
         <aside class="sidebar" id="sidebar">
-            <div class="menu-item active" data-page="trip-management">
+            <div class="menu-item active" data-page="onhand-lots">
+                <i class="fas fa-boxes-stacked"></i>
+                <span>Onhand and Lots</span>
+                <i class="fas fa-external-link-alt menu-new-window" onclick="event.stopPropagation();openNewWmsInstance('onhand-lots')" title="Open in new window"></i>
+            </div>
+            <div class="menu-item" data-page="trip-management">
                 <i class="fas fa-truck"></i>
                 <span>Trip Management</span>
                 <i class="fas fa-external-link-alt menu-new-window" onclick="event.stopPropagation();openNewWmsInstance('trip-management')" title="Open in new window"></i>
@@ -293,7 +298,11 @@
             <div id="pick-release" class="page-content" style="display: none;"></div>
             <div id="cancel-autopilot" class="page-content" style="display: none;"></div>
             <div id="picker-app" class="page-content" style="display: none;"></div>
-            <div id="trip-management" class="page-content">
+            <!-- Onhand and Lots (Fusion on hand per item × subinventory × locator × lot, dashboard + grid) — wms/onhand-lots.js; the page the WMS opens on -->
+            <div id="onhand-lots" class="page-content">
+                <div id="onhand-lots-root"></div>
+            </div>
+            <div id="trip-management" class="page-content" style="display: none;">
                 <div class="parameters-section">
                     <div class="parameters-header" id="parameters-toggle">
                         <h3>Query Parameters</h3>
@@ -329,10 +338,7 @@
                 <div class="grid-container">
                     <div class="grid-header" style="padding: 0;">
                         <div id="trip-tab-header" class="tab-header" style="width: 100%;">
-                            <div class="tab-item active" data-tab="onhand-lots" title="Onhand and Lots — what is on hand in Oracle Fusion per item, subinventory and lot, with each lot's expiry (dashboard and grid)">
-                                <span><i class="fas fa-boxes-stacked" style="color:#0f766e;"></i> Onhand and Lots</span>
-                            </div>
-                            <div class="tab-item" data-tab="all-trips">
+                            <div class="tab-item active" data-tab="all-trips">
                                 <span>All Trips</span>
                             </div>
                             <div class="tab-item" data-tab="all-trip-details">
@@ -353,11 +359,7 @@
                         </div>
                     </div>
                     <div id="trip-tab-content" class="tab-content">
-                        <!-- Onhand and Lots (Fusion on hand per item × subinventory × locator × lot, dashboard + grid) Tab Pane — wms/onhand-lots.js; the tab the WMS opens on -->
-                        <div id="trip-onhand-lots-tab" class="tab-pane active">
-                            <div id="onhand-lots-root"></div>
-                        </div>
-                        <div id="trip-all-trips-tab" class="tab-pane">
+                        <div id="trip-all-trips-tab" class="tab-pane active">
                             <div class="filter-controls">
                                 <div class="filter-group">
                                     <label>Filter Lorries</label>
