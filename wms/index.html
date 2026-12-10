@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="menu.css">
     <link rel="stylesheet" href="trip-summary.css">
     <link rel="stylesheet" href="trip-items.css">
+    <link rel="stylesheet" href="onhand-lots.css">
     <link rel="stylesheet" href="trip-agent.css">
     <link rel="stylesheet" href="ship-date.css">
     <link rel="stylesheet" href="pick-release.css">
@@ -328,7 +329,10 @@
                 <div class="grid-container">
                     <div class="grid-header" style="padding: 0;">
                         <div id="trip-tab-header" class="tab-header" style="width: 100%;">
-                            <div class="tab-item active" data-tab="all-trips">
+                            <div class="tab-item active" data-tab="onhand-lots" title="Onhand and Lots — what is on hand in Oracle Fusion per item, subinventory and lot, with each lot's expiry (dashboard and grid)">
+                                <span><i class="fas fa-boxes-stacked" style="color:#0f766e;"></i> Onhand and Lots</span>
+                            </div>
+                            <div class="tab-item" data-tab="all-trips">
                                 <span>All Trips</span>
                             </div>
                             <div class="tab-item" data-tab="all-trip-details">
@@ -349,7 +353,11 @@
                         </div>
                     </div>
                     <div id="trip-tab-content" class="tab-content">
-                        <div id="trip-all-trips-tab" class="tab-pane active">
+                        <!-- Onhand and Lots (Fusion on hand per item × subinventory × locator × lot, dashboard + grid) Tab Pane — wms/onhand-lots.js; the tab the WMS opens on -->
+                        <div id="trip-onhand-lots-tab" class="tab-pane active">
+                            <div id="onhand-lots-root"></div>
+                        </div>
+                        <div id="trip-all-trips-tab" class="tab-pane">
                             <div class="filter-controls">
                                 <div class="filter-group">
                                     <label>Filter Lorries</label>
@@ -8613,6 +8621,7 @@
         document.write('<script src="trip-filter.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="ship-date.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="trip-items.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
+        document.write('<script src="onhand-lots.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="trip-agent.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="pick-release.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
         document.write('<script src="cancel-rules.js?v=' + window.APP_CACHE_BUSTER + '"><\/script>');
