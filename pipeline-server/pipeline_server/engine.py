@@ -94,7 +94,8 @@ class Supervisor:
             self.note("ERROR", f"Could not check interrupted runs: {e}")
         self.mode = "RUNNING"
         self.note("INFO", f"Pipeline server {self.cfg.server_name} v{VERSION} started ({'threads' if self.thread_mode else 'worker processes'})")
-        threading.Thread(target=self._loop, name="scheduler", daemon=True).start()
+        self._loop_thread = threading.Thread(target=self._loop, name="scheduler", daemon=True)
+        self._loop_thread.start()
 
     def _register(self):
         while not self._stop.is_set():
@@ -113,8 +114,17 @@ class Supervisor:
                 self.note("ERROR", f"Cannot reach the control database ({e}) - retrying in 30 s")
                 self._stop.wait(30)
 
-    def shutdown(self):
+    def shutdown(self, wait_s: float = 15.0):
         self._stop.set()
+        self._kick.set()
+        # Wait (bounded) for the scheduler and thread-mode runs: a daemon thread still inside DuckDB / a driver when the
+        # interpreter exits can abort the whole process (seen as "Aborted (core dumped)" after the tests had passed).
+        deadline = time.time() + wait_s
+        loop = getattr(self, "_loop_thread", None)
+        threads = ([loop] if loop is not None else []) + [w.thread for w in list(self.workers.values()) if w.thread is not None]
+        for t in threads:
+            if t is not threading.current_thread():
+                t.join(max(0.0, deadline - time.time()))
         try:
             self.store.heartbeat(self.server.get("id"), "OFFLINE", VERSION, "server stopped")
         except Exception:  # noqa: BLE001
