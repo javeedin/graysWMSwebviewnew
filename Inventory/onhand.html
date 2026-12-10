@@ -11,6 +11,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
     <script src="inv-pod.js"></script>
+    <script src="inv-api-log.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -999,6 +1000,20 @@
         }
         .onhand-stat-val { font-size: 1.25rem; font-weight: 700; color: #059669; }
         .onhand-stat-lbl { font-size: .72rem; color: #718096; margin-top: 2px; }
+
+        /* ── Search Lots ── */
+        .lot-only { display:inline-flex; align-items:center; gap:5px; font-size:.8rem; color:#4a5568; cursor:pointer; user-select:none; }
+        .lot-note { margin:10px 24px 0; padding:8px 12px; border-radius:8px; background:#f8fafc; border:1px solid #e2e8f0; font-size:.8rem; color:#4a5568; display:flex; flex-direction:column; gap:4px; }
+        .lot-note .warn { color:#b45309; }
+        .lot-note .bad { color:#b91c1c; }
+        .lot-note button { margin-left:8px; padding:2px 10px; border:1px solid #cbd5e1; background:#fff; border-radius:5px; font:inherit; font-size:.76rem; cursor:pointer; }
+        .lot-none { color:#a0aec0; font-size:.78rem; font-style:italic; }
+        .lot-stat-warn { background:#fff7ed !important; border-color:#fed7aa !important; }
+        .lot-stat-warn .onhand-stat-val { color:#c2410c !important; }
+        .lot-stat-bad { background:#fef2f2 !important; border-color:#fecaca !important; }
+        .lot-stat-bad .onhand-stat-val { color:#dc2626 !important; }
+        .lot-stat-plain { background:#f8fafc !important; border-color:#e2e8f0 !important; }
+        .lot-stat-plain .onhand-stat-val { color:#334155 !important; }
     </style>
 </head>
 <body>
@@ -1066,7 +1081,7 @@
                     <i class="fa-solid fa-chevron-right nav-arrow"></i>
                 </div>
 
-                <div class="nav-item" data-panel="search-lots" onclick="showPanel('search-lots', this)">
+                <div class="nav-item" data-panel="search-lots" onclick="showPanel('search-lots', this); autoLoadOnhandDropdowns();">
                     <div class="nav-icon">
                         <i class="fa-solid fa-tags"></i>
                     </div>
@@ -1208,8 +1223,8 @@
                     <button class="btn-clear" onclick="clearOnhandSearch()">
                         <i class="fa-solid fa-xmark"></i> Clear
                     </button>
-                    <button class="btn-clear" id="onhand-api-toggle" onclick="toggleOnhandApiUrl()" title="Show API URL" style="padding:7px 10px;">
-                        <i class="fa-solid fa-link"></i>
+                    <button class="inv-api-btn" id="onhand-api-toggle" data-api-panel="query-onhand" onclick="INV_API.open('query-onhand')">
+                        <i class="fa-solid fa-code"></i> API
                     </button>
                 </div>
                 <div id="onhand-api-url-bar" style="display:none;background:#1a202c;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-family:monospace;font-size:.78rem;color:#81e6d9;word-break:break-all;">
@@ -1279,7 +1294,7 @@
                         </div>
                         <div class="panel-title">
                             <h2>Search Lots</h2>
-                            <p>Find items by lot number</p>
+                            <p>Find lots by number (* = any text), item or organization — with what is on hand in each subinventory</p>
                         </div>
                     </div>
                 </div>
@@ -1287,7 +1302,7 @@
                 <div class="filter-bar">
                     <div class="filter-group">
                         <label>Lot Number</label>
-                        <input type="text" id="lot-number" placeholder="Enter lot number...">
+                        <input type="text" id="lot-number" placeholder="e.g. L2405-17 or L2405*" onkeydown="if(event.key==='Enter'){event.preventDefault();searchLots();}">
                     </div>
                     <div class="filter-group">
                         <label>Item</label>
@@ -1316,13 +1331,29 @@
                     <button class="btn-clear" onclick="clearLotSearch()">
                         <i class="fa-solid fa-xmark"></i> Clear
                     </button>
+                    <button class="inv-api-btn" id="lot-api-btn" data-api-panel="search-lots" onclick="INV_API.open('search-lots')">
+                        <i class="fa-solid fa-code"></i> API
+                    </button>
                 </div>
 
                 <div class="data-card">
-                    <div class="data-card-header">
+                    <div class="data-card-header" style="gap:10px;flex-wrap:wrap;">
                         <h3>Lot Results</h3>
-                        <span class="record-count" id="lot-count">0 records</span>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <label class="lot-only" title="Leave out the lots with nothing on hand">
+                                <input type="checkbox" id="lot-only-onhand" onchange="renderLotRows()"> Only lots on hand
+                            </label>
+                            <input type="text" id="lot-grid-search" placeholder="Filter results..." oninput="renderLotRows()"
+                                style="padding:5px 10px;border:1px solid #e2e8f0;border-radius:6px;font-size:.82rem;width:170px;">
+                            <button class="btn-search" id="lot-export-btn" onclick="exportLotsToExcel()" title="Export the rows shown to Excel"
+                                style="padding:6px 12px;font-size:.82rem;background:#16a34a;border-color:#15803d;">
+                                <i class="fa-solid fa-file-excel"></i> Excel
+                            </button>
+                            <span class="record-count" id="lot-count">0 records</span>
+                        </div>
                     </div>
+                    <div id="lot-stats" class="onhand-stats" style="display:none;padding:12px 24px 0;"></div>
+                    <div id="lot-note" class="lot-note" style="display:none;"></div>
                     <div class="table-wrap">
                         <table>
                             <thead>
@@ -1332,7 +1363,7 @@
                                     <th>Description</th>
                                     <th>Organization</th>
                                     <th>Subinventory</th>
-                                    <th>Onhand Qty</th>
+                                    <th style="text-align:right;">Onhand Qty</th>
                                     <th>UOM</th>
                                     <th>Expiry Date</th>
                                     <th>Status</th>
@@ -1729,13 +1760,16 @@
             if ((message.action === 'getInventoryCache' || message.action === 'saveInventoryCache') && message.cacheKey) {
                 message.cacheKey = INV_POD.key(message.cacheKey);
             }
-            window._invPendingRequests[reqId] = callback;
+            // Every Fusion / APEX call is recorded for the panel's </> API button (inv-api-log.js)
+            var apiEntry = window.INV_API ? INV_API.start(message) : null;
+            var cb = apiEntry ? function (err, data, resp) { INV_API.end(apiEntry, err, data, resp); callback(err, data, resp); } : callback;
+            window._invPendingRequests[reqId] = cb;
 
             if (window.chrome && window.chrome.webview) {
                 window.chrome.webview.postMessage(message);
             } else {
                 // Not in WebView2 — simulate error
-                setTimeout(function () { callback('WebView2 not available', null); }, 0);
+                setTimeout(function () { delete window._invPendingRequests[reqId]; cb('WebView2 not available', null); }, 0);
             }
         }
 
@@ -1749,14 +1783,14 @@
                         var cb = window._invPendingRequests[reqId];
                         delete window._invPendingRequests[reqId];
                         if (resp.action === 'error') {
-                            cb(resp.message || 'Unknown error', null);
+                            cb(resp.message || 'Unknown error', null, resp);
                         } else {
                             // data may be a JSON string — parse it
                             var data = resp.data;
                             if (typeof data === 'string') {
                                 try { data = JSON.parse(data); } catch (e) {}
                             }
-                            cb(null, data);
+                            cb(null, data, resp);
                         }
                     }
                 } catch (e) {
@@ -2256,10 +2290,8 @@
             });
         });
 
-        function toggleOnhandApiUrl() {
-            var bar = document.getElementById('onhand-api-url-bar');
-            bar.style.display = getComputedStyle(bar).display === 'none' ? 'block' : 'none';
-        }
+        // The old "show API URL" bar is replaced by the API log (every call of the panel)
+        function toggleOnhandApiUrl() { INV_API.open('query-onhand'); }
 
         // ── Shared Item Picker Modal ──────────────────────────────
         var _onhandSelectedItems  = [];   // [{item_number, description}, ...]
@@ -2908,6 +2940,8 @@
                 if (cached && cached.items && cached.items.length) {
                     _cachedOrgs = cached.items;
                     populateOrgDropdowns(_cachedOrgs);
+                } else {
+                    loadOrganizations();   // nothing kept on this PC yet: read them from Fusion (fills every dropdown)
                 }
             });
         }
@@ -3113,87 +3147,439 @@
         }
 
         // ── Search Lots ──────────────────────────────────────
+        // Oracle Fusion has no /lotNumbers REST resource — the old call answered 404 "Not Found".
+        // The lot master is inventoryItemLots (the Inventory Item Lots panel uses it too): lot, item,
+        // organization, origination / expiry date, status — but no quantity. What is on hand per
+        // lot × subinventory is read afterwards with one read-only Fusion SQL query per 250 lots
+        // (INV_ONHAND_QUANTITIES_DETAIL, through the app's BI Publisher runner on the same pod).
+        var LOT_PAGE = 500, LOT_MAX = 5000, LOT_OH_MAX = 2000, LOT_OH_CHUNK = 250, LOT_DOM_MAX = 3000;
+        var _lotSqlPlain = false;   // the item join was refused once → on hand by item id only
+        var _lot = { seq: 0, lots: [], notes: [], ohState: 'idle' };
+
+        function _lotEsc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+        }
+        function _lotNum(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
+        function _lotSqlStr(s) { return "'" + String(s).replace(/'/g, "''") + "'"; }
+        function _lotFmt(n) { return (Math.round(n * 1000) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 }); }
+        /** A lot pattern (* or % = any text) as a case-insensitive RegExp. */
+        function _lotRe(pat) {
+            return new RegExp('^' + String(pat).split(/[*%]+/).map(function (p) {
+                return p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }).join('.*') + '$', 'i');
+        }
+        function _lotUpperKeys(r) { var o = {}; for (var k in r) o[k.toUpperCase()] = r[k]; return o; }
+
         function searchLots() {
             var tbody = document.getElementById('lot-tbody');
             var count = document.getElementById('lot-count');
             var lot     = document.getElementById('lot-number').value.trim();
             var item    = _searchLotSelectedItems.length ? _searchLotSelectedItems[0].item_number : '';
-            var orgId   = document.getElementById('lot-org').value;
+            var orgSel  = document.getElementById('lot-org');
+            var orgId   = orgSel.value;
+            var orgCode = orgId ? (orgSel.options[orgSel.selectedIndex].dataset.code || '') : '';
             var expFrom = document.getElementById('lot-expiry-from').value;
             var expTo   = document.getElementById('lot-expiry-to').value;
+            var pattern = /[*%]/.test(lot);
 
-            if (!lot && !item && !orgId) {
-                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-circle-info" style="color:#3b82f6;"></i><p>Please enter a Lot Number, Item or select an Organization.</p></div></td></tr>';
+            function say(icon, color, html) {
+                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid ' + icon + '" style="color:' + color + ';"></i><p>' + html + '</p></div></td></tr>';
+            }
+            if (!lot && !item && !orgCode) {
+                say('fa-circle-info', '#3b82f6', 'Please enter a Lot Number, select an Item or an Organization.');
+                return;
+            }
+            if (pattern && !item && !orgCode && lot.replace(/[*%]/g, '').length < 2) {
+                say('fa-circle-info', '#3b82f6', 'Type at least 2 characters of the lot number with the <strong>*</strong>, or choose an Item or Organization.');
+                return;
+            }
+            if (expFrom && expTo && expFrom > expTo) {
+                say('fa-circle-info', '#f59e0b', '<strong>Expiry Date From</strong> is after <strong>Expiry Date To</strong>.');
                 return;
             }
 
-            tbody.innerHTML = '<tr><td colspan="9"><div class="loading-state"><div class="spinner"></div> Searching lots...</div></td></tr>';
+            var seq = ++_lot.seq;
+            _lot = { seq: seq, lots: [], read: 0, notes: [], ohState: 'idle', crit: { lot: lot, item: item, orgId: orgId, orgCode: orgCode, expFrom: expFrom, expTo: expTo } };
+            document.getElementById('lot-stats').style.display = 'none';
+            document.getElementById('lot-note').style.display = 'none';
+            tbody.innerHTML = '<tr><td colspan="9"><div class="loading-state"><div class="spinner"></div> <span id="lot-pg-txt">Searching lots in Oracle Fusion…</span></div></td></tr>';
+            count.textContent = 'Searching…';
 
-            var queryParts = [];
-            if (lot)    queryParts.push('LotNumber=' + encodeURIComponent(lot));
-            if (item)   queryParts.push('ItemNumber=' + encodeURIComponent(item));
-            if (orgId)  queryParts.push('OrganizationId=' + orgId);
-            if (expFrom) queryParts.push('ExpirationDate>=' + expFrom + 'T00:00:00');
-            if (expTo)   queryParts.push('ExpirationDate<=' + expTo + 'T23:59:59');
+            var base = [];
+            if (orgCode) base.push('OrganizationCode=' + encodeURIComponent(orgCode));
+            if (item)    base.push('ItemNumber=' + encodeURIComponent(item));
+            var lotPart = !lot ? '' : pattern
+                ? 'LotNumber%20LIKE%20' + encodeURIComponent("'" + lot.replace(/\*/g, '%') + "'")
+                : 'LotNumber=' + encodeURIComponent(lot);
+            var all = [], localRe = null;
 
-            // Oracle Fusion Lot Numbers REST resource
-            var url = FUSION_BASE + '/lotNumbers' +
-                (queryParts.length ? '?q=' + queryParts.join(';') : '') + '&limit=200';
+            function page(offset, withLot) {
+                if (seq !== _lot.seq) return;
+                var parts = base.slice();
+                if (withLot && lotPart) parts.push(lotPart);
+                var url = FUSION_BASE + '/inventoryItemLots?' + (parts.length ? 'q=' + parts.join(';') + '&' : '') +
+                    'onlyData=true&limit=' + LOT_PAGE + '&offset=' + offset;
+                _invSendToCS({ action: 'executeOracleFusionGet', fullUrl: url, _label: 'Lots · page ' + (offset / LOT_PAGE + 1) + (withLot || !lotPart ? '' : ' (pattern matched here)') }, function (err, data) {
+                    if (seq !== _lot.seq) return;   // a newer search started
+                    var payload = data;
+                    if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (e) {} }
+                    var failed = err || (payload && payload.ReturnStatus === 'Error');
+                    if (failed) {
+                        // Some pods refuse LIKE in q: read the organization's / item's lots and match here
+                        if (offset === 0 && withLot && pattern && (orgCode || item)) {
+                            localRe = _lotRe(lot);
+                            _lot.notes.push({ cls: 'warn', html: 'Fusion did not take the lot pattern, so every lot of ' +
+                                _lotEsc([orgCode, item].filter(Boolean).join(' · ')) + ' was read and matched on this PC.' });
+                            page(0, false);
+                            return;
+                        }
+                        var why = err ? _lotEsc(err) : INV_POD.errorHtml(payload);
+                        if (!all.length) {
+                            tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-triangle-exclamation" style="color:#f56565;"></i>' +
+                                '<p style="color:#f56565;">Error: ' + why + '</p>' +
+                                '<p style="font-size:.78rem;margin-top:8px;">The <strong>API</strong> button shows the call and Fusion\'s answer.</p></div></td></tr>';
+                            count.textContent = '0 records';
+                            return;
+                        }
+                        _lot.notes.push({ cls: 'bad', html: 'Stopped after ' + all.length.toLocaleString() + ' lots: ' + why });
+                        finish();
+                        return;
+                    }
+                    var items = (payload && payload.items) ? payload.items : [];
+                    all = all.concat(items);
+                    var pg = document.getElementById('lot-pg-txt');
+                    if (pg) pg.textContent = 'Reading lots… ' + all.length.toLocaleString() + ' so far';
+                    count.textContent = all.length.toLocaleString() + ' lots…';
+                    var more = !!(payload && payload.hasMore && items.length);
+                    if (more && all.length < LOT_MAX) { page(offset + LOT_PAGE, withLot); return; }
+                    if (more) _lot.notes.push({ cls: 'warn', html: 'Only the first ' + LOT_MAX.toLocaleString() + ' lots were read — Fusion has more. Narrow the search (lot number, item or organization).' });
+                    finish();
+                });
+            }
 
-            _invSendToCS({ action: 'executeOracleFusionGet', fullUrl: url }, function (err, data) {
-                if (err) {
-                    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-triangle-exclamation" style="color:#f56565;"></i><p style="color:#f56565;">Error: ' + err + '</p></div></td></tr>';
-                    count.textContent = '0 records';
-                    return;
+            function finish() {
+                var rows = all;
+                if (localRe) rows = rows.filter(function (r) { return localRe.test(r.LotNumber || ''); });
+                var beforeExp = rows.length;
+                if (expFrom || expTo) {
+                    rows = rows.filter(function (r) {
+                        var d = (r.ExpirationDate || '').slice(0, 10);
+                        return !!d && (!expFrom || d >= expFrom) && (!expTo || d <= expTo);
+                    });
                 }
+                _lot.read = beforeExp;
+                rows.forEach(function (r) { r._days = _ilotCalcDays(r); });
+                rows.sort(function (a, b) {
+                    var x = (a.ExpirationDate || '').slice(0, 10) || '9999', y = (b.ExpirationDate || '').slice(0, 10) || '9999';
+                    if (x !== y) return x < y ? -1 : 1;
+                    return String(a.LotNumber || '').localeCompare(String(b.LotNumber || '')) ||
+                           String(a.ItemNumber || '').localeCompare(String(b.ItemNumber || '')) ||
+                           String(a.OrganizationCode || '').localeCompare(String(b.OrganizationCode || ''));
+                });
+                _lot.lots = rows;
+                renderLotRows();
+                if (rows.length) _lotReadOnhand(seq);
+            }
 
-                var payload = data;
-                if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch(e){} }
+            page(0, true);
+        }
 
-                if (payload && payload.ReturnStatus === 'Error') {
-                    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-triangle-exclamation" style="color:#f56565;"></i><p style="color:#f56565;">' + INV_POD.errorHtml(payload) + '</p></div></td></tr>';
-                    count.textContent = '0 records';
-                    return;
+        /** On hand of the lots found: one read-only Fusion SQL query per 250 lot numbers, 2 at a time. */
+        function _lotReadOnhand(seq) {
+            if (seq !== _lot.seq) return;
+            var crit = _lot.crit, names = [], seenLot = {};
+            _lot.lots.forEach(function (r) {
+                var n = r.LotNumber;
+                if (n != null && n !== '' && !seenLot[n]) { seenLot[n] = 1; names.push(String(n)); }
+            });
+            _lot.ohTotal = names.length;
+            if (names.length > LOT_OH_MAX) names = names.slice(0, LOT_OH_MAX);
+            _lot.ohAsked = {};
+            names.forEach(function (n) { _lot.ohAsked[n] = 1; });
+            var chunks = [];
+            for (var i = 0; i < names.length; i += LOT_OH_CHUNK) chunks.push(names.slice(i, i + LOT_OH_CHUNK));
+            _lot.oh = {}; _lot.ohState = 'reading'; _lot.ohErr = ''; _lot.ohDone = 0; _lot.ohChunks = chunks.length;
+            renderLotRows();
+
+            var orgFilter = /^\d+$/.test(crit.orgId || '') ? ' AND oh.ORGANIZATION_ID = ' + crit.orgId : '';
+            function sqlFor(chunk, plain) {
+                var inList = chunk.map(_lotSqlStr).join(', ');
+                if (plain) {
+                    return 'SELECT iop.ORGANIZATION_CODE ORG_CODE, oh.ORGANIZATION_ID ORG_ID, oh.INVENTORY_ITEM_ID ITEM_ID, oh.LOT_NUMBER LOT_NUMBER,\n' +
+                        '       oh.SUBINVENTORY_CODE SUBINV, SUM(oh.PRIMARY_TRANSACTION_QUANTITY) QTY\n' +
+                        'FROM INV_ONHAND_QUANTITIES_DETAIL oh\n' +
+                        'JOIN INV_ORG_PARAMETERS iop ON iop.ORGANIZATION_ID = oh.ORGANIZATION_ID\n' +
+                        'WHERE oh.LOT_NUMBER IN (' + inList + ')' + orgFilter + '\n' +
+                        'GROUP BY iop.ORGANIZATION_CODE, oh.ORGANIZATION_ID, oh.INVENTORY_ITEM_ID, oh.LOT_NUMBER, oh.SUBINVENTORY_CODE\n' +
+                        'HAVING SUM(oh.PRIMARY_TRANSACTION_QUANTITY) <> 0';
                 }
+                return 'SELECT iop.ORGANIZATION_CODE ORG_CODE, oh.ORGANIZATION_ID ORG_ID, oh.INVENTORY_ITEM_ID ITEM_ID, esi.ITEM_NUMBER ITEM_NUMBER,\n' +
+                    '       esi.PRIMARY_UOM_CODE UOM, oh.LOT_NUMBER LOT_NUMBER, oh.SUBINVENTORY_CODE SUBINV, SUM(oh.PRIMARY_TRANSACTION_QUANTITY) QTY\n' +
+                    'FROM INV_ONHAND_QUANTITIES_DETAIL oh\n' +
+                    'JOIN INV_ORG_PARAMETERS iop ON iop.ORGANIZATION_ID = oh.ORGANIZATION_ID\n' +
+                    'JOIN EGP_SYSTEM_ITEMS_B esi ON esi.INVENTORY_ITEM_ID = oh.INVENTORY_ITEM_ID AND esi.ORGANIZATION_ID = oh.ORGANIZATION_ID\n' +
+                    'WHERE oh.LOT_NUMBER IN (' + inList + ')' + orgFilter + '\n' +
+                    'GROUP BY iop.ORGANIZATION_CODE, oh.ORGANIZATION_ID, oh.INVENTORY_ITEM_ID, esi.ITEM_NUMBER, esi.PRIMARY_UOM_CODE, oh.LOT_NUMBER, oh.SUBINVENTORY_CODE\n' +
+                    'HAVING SUM(oh.PRIMARY_TRANSACTION_QUANTITY) <> 0';
+            }
+            function add(rows) {
+                (rows || []).forEach(function (raw) {
+                    var r = _lotUpperKeys(raw);
+                    var lotNo = String(r.LOT_NUMBER == null ? '' : r.LOT_NUMBER);
+                    var keys = [];
+                    if (r.ORG_CODE) keys.push('c:' + r.ORG_CODE + '|' + lotNo);
+                    if (r.ORG_ID != null && r.ORG_ID !== '') keys.push('i:' + r.ORG_ID + '|' + lotNo);
+                    keys.forEach(function (k) { (_lot.oh[k] = _lot.oh[k] || []).push(r); });
+                });
+            }
+            function run(chunk, idx, plain, done) {
+                _invSendToCS({ action: 'fusionSqlExecute', sql: sqlFor(chunk, plain), rowLimit: 20000, instance: INV_POD.pod(),
+                               _label: 'On hand · lots ' + (idx * LOT_OH_CHUNK + 1).toLocaleString() + '–' + (idx * LOT_OH_CHUNK + chunk.length).toLocaleString() + (plain ? ' (without the item join)' : '') },
+                    function (err, data) {
+                        if (seq !== _lot.seq) return;
+                        var bad = err || !data || data.success === false;
+                        // The item join refused (no access to EGP_SYSTEM_ITEMS_B …): the same query without it,
+                        // remembered only when that one works — a runner that fails for everything says so instead
+                        if (bad && !plain) { run(chunk, idx, true, function (e2) { if (!e2) _lotSqlPlain = true; done(e2 ? (err || (data && data.error) || e2) : null); }); return; }
+                        if (bad) { done(err || (data && data.error) || 'The on-hand query did not answer'); return; }
+                        add(data.rows);
+                        done(null);
+                    });
+            }
+            var next = 0, active = 0, stopped = false;
+            function pump() {
+                if (seq !== _lot.seq || stopped) return;
+                if (next >= chunks.length && active === 0) { _lot.ohState = 'done'; renderLotRows(); return; }
+                while (active < 2 && next < chunks.length) {
+                    (function (idx) {
+                        active++;
+                        run(chunks[idx], idx, _lotSqlPlain, function (err) {
+                            active--;
+                            if (seq !== _lot.seq || stopped) return;
+                            if (err) { stopped = true; _lot.ohState = 'error'; _lot.ohErr = String(err); renderLotRows(); return; }
+                            _lot.ohDone++;
+                            renderLotRows();
+                            pump();
+                        });
+                    })(next++);
+                }
+            }
+            if (!chunks.length) { _lot.ohState = 'done'; renderLotRows(); return; }
+            pump();
+        }
 
-                var items = (payload && payload.items) ? payload.items : [];
-                renderLotRows(items);
-                count.textContent = items.length + ' record' + (items.length !== 1 ? 's' : '');
+        function _lotRetryOnhand() { if (_lot.lots.length) _lotReadOnhand(_lot.seq); }
+
+        /** The on-hand rows of one lot (organization + lot + item), [] when nothing is on hand. */
+        function _lotOnhandOf(r) {
+            var lotNo = String(r.LotNumber == null ? '' : r.LotNumber);
+            var arr = (r.OrganizationCode && _lot.oh['c:' + r.OrganizationCode + '|' + lotNo]) ||
+                      (r.OrganizationId != null && _lot.oh['i:' + r.OrganizationId + '|' + lotNo]) || [];
+            return arr.filter(function (o) {
+                if (o.ITEM_NUMBER != null && o.ITEM_NUMBER !== '') return String(o.ITEM_NUMBER) === String(r.ItemNumber || '');
+                if (o.ITEM_ID != null && r.InventoryItemId != null) return String(o.ITEM_ID) === String(r.InventoryItemId);
+                return true;
             });
         }
 
-        function renderLotRows(rows) {
+        /** One line per lot × subinventory (one line with no subinventory when nothing is on hand). */
+        function _lotLines() {
+            var st = _lot.ohState, out = [];
+            _lot.lots.forEach(function (r) {
+                var asked = _lot.ohAsked && _lot.ohAsked[String(r.LotNumber)];
+                if (st === 'done' && asked) {
+                    var oh = _lotOnhandOf(r);
+                    if (oh.length) {
+                        oh.forEach(function (o) {
+                            out.push({ r: r, sub: o.SUBINV || '', qty: _lotNum(o.QTY), uom: o.UOM || r.PrimaryUOMCode || r.UOMCode || '' });
+                        });
+                        return;
+                    }
+                    out.push({ r: r, sub: '', qty: null, uom: r.PrimaryUOMCode || r.UOMCode || '', state: 'none' });
+                    return;
+                }
+                out.push({ r: r, sub: '', qty: null, uom: r.PrimaryUOMCode || r.UOMCode || '',
+                           state: !asked && _lot.ohState !== 'idle' && _lot.ohAsked ? 'skipped' : st });
+            });
+            var only = document.getElementById('lot-only-onhand').checked;
+            if (only && st === 'done') out = out.filter(function (x) { return x.qty != null; });
+            var words = document.getElementById('lot-grid-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+            if (words.length) {
+                out = out.filter(function (x) {
+                    var r = x.r, hay = [r.LotNumber, r.ItemNumber, r.ItemDescription, r.OrganizationCode, x.sub, x.uom,
+                        r.StatusCode || r.Status || r.LotStatus, (r.ExpirationDate || '').slice(0, 10)].join(' ').toLowerCase();
+                    return words.every(function (w) { return hay.indexOf(w) >= 0; });
+                });
+            }
+            return out;
+        }
+
+        function renderLotRows() {
             var tbody = document.getElementById('lot-tbody');
-            if (!rows || !rows.length) {
-                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-tags"></i><p>No lots found.</p></div></td></tr>';
+            var count = document.getElementById('lot-count');
+            var stats = document.getElementById('lot-stats');
+            var note  = document.getElementById('lot-note');
+            var L = _lot.lots || [];
+            if (!_lot.crit) return;
+
+            // Notes: what was read and what is still going on
+            var notes = (_lot.notes || []).slice();
+            if (_lot.ohState === 'reading') notes.push({ cls: '', html: '<i class="fa-solid fa-spinner fa-spin"></i> Reading what is on hand from Fusion SQL… ' + _lot.ohDone + ' of ' + _lot.ohChunks + ' quer' + (_lot.ohChunks === 1 ? 'y' : 'ies') });
+            if (_lot.ohState === 'error') notes.push({ cls: 'bad', html: '<i class="fa-solid fa-triangle-exclamation"></i> The on-hand quantities could not be read: ' + _lotEsc(_lot.ohErr) +
+                '<button type="button" onclick="_lotRetryOnhand()"><i class="fa-solid fa-rotate-right"></i> Try again</button>' });
+            if (_lot.ohTotal > LOT_OH_MAX) notes.push({ cls: 'warn', html: 'On hand is shown for the first ' + LOT_OH_MAX.toLocaleString() + ' of ' + _lot.ohTotal.toLocaleString() + ' lot numbers.' });
+            if (_lotSqlPlain && _lot.ohState === 'done') notes.push({ cls: 'warn', html: 'On hand matched by item id (Fusion refused the item join of the query).' });
+
+            if (!L.length) {
+                stats.style.display = 'none';
+                var msg = _lot.read ? _lot.read.toLocaleString() + ' lot' + (_lot.read === 1 ? '' : 's') + ' found, but none expires between the dates chosen.' : 'No lots found.';
+                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-tags"></i><p>' + msg + '</p></div></td></tr>';
+                count.textContent = '0 records';
+                note.style.display = notes.length ? 'flex' : 'none';
+                note.innerHTML = notes.map(function (n) { return '<div class="' + n.cls + '">' + n.html + '</div>'; }).join('');
                 return;
             }
-            tbody.innerHTML = rows.map(function (r) {
-                var qty = parseFloat(r.OnhandQuantity || r.Quantity || 0);
-                var expiry = r.ExpirationDate ? r.ExpirationDate.substring(0, 10) : '—';
-                var status = r.Status || r.LotStatus || 'Active';
-                var statusColor = (status === 'Active' || status === 'ACTIVE') ? '#22c55e' : '#a0aec0';
+
+            var lines = _lotLines();
+            var done = _lot.ohState === 'done';
+
+            // KPIs over every lot found (not the text filter)
+            var expired = 0, soon = 0, onhandLots = 0, total = 0, uoms = {};
+            L.forEach(function (r) {
+                if (r._days !== null && r._days < 0) expired++;
+                else if (r._days !== null && r._days <= 30) soon++;
+                if (done && _lot.ohAsked[String(r.LotNumber)]) {
+                    var oh = _lotOnhandOf(r);
+                    if (oh.length) onhandLots++;
+                    oh.forEach(function (o) { total += _lotNum(o.QTY); uoms[o.UOM || r.PrimaryUOMCode || '?'] = 1; });
+                }
+            });
+            var uomList = Object.keys(uoms);
+            function kpi(val, lbl, cls, title) {
+                return '<div class="onhand-stat ' + (cls || '') + '"' + (title ? ' title="' + _lotEsc(title) + '"' : '') + '><div class="onhand-stat-val">' + val + '</div><div class="onhand-stat-lbl">' + lbl + '</div></div>';
+            }
+            var wait = '<i class="fa-solid fa-spinner fa-spin" style="font-size:.9rem;"></i>';
+            stats.style.display = 'flex';
+            stats.innerHTML =
+                kpi(L.length.toLocaleString(), 'Lots', 'lot-stat-plain') +
+                kpi(done ? onhandLots.toLocaleString() : (_lot.ohState === 'reading' ? wait : '—'), 'Lots on hand') +
+                kpi(done ? _lotFmt(total) + (uomList.length === 1 ? ' <span style="font-size:.75rem;font-weight:600;">' + _lotEsc(uomList[0]) + '</span>' : '') : (_lot.ohState === 'reading' ? wait : '—'),
+                    'Total qty' + (uomList.length > 1 ? ' (mixed units)' : ''), '', uomList.length > 1 ? 'Units: ' + uomList.join(', ') : '') +
+                kpi(expired.toLocaleString(), 'Expired', expired ? 'lot-stat-bad' : 'lot-stat-plain') +
+                kpi(soon.toLocaleString(), 'Expire ≤ 30 days', soon ? 'lot-stat-warn' : 'lot-stat-plain');
+
+            note.style.display = notes.length ? 'flex' : 'none';
+            note.innerHTML = notes.map(function (n) { return '<div class="' + n.cls + '">' + n.html + '</div>'; }).join('');
+
+            count.textContent = lines.length.toLocaleString() + ' row' + (lines.length === 1 ? '' : 's') + ' · ' + L.length.toLocaleString() + ' lot' + (L.length === 1 ? '' : 's');
+            if (!lines.length) {
+                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-filter"></i><p>No rows match the filter.</p></div></td></tr>';
+                return;
+            }
+            var shown = lines.slice(0, LOT_DOM_MAX);
+            var html = shown.map(function (x) {
+                var r = x.r;
+                var exp = r.ExpirationDate ? r.ExpirationDate.substring(0, 10) : '';
+                var status = r.StatusCode || r.Status || r.LotStatus || '—';
+                var statusColor = /active|available|good/i.test(status) ? '#22c55e' : '#a0aec0';
+                var qtyCell;
+                if (x.qty != null) qtyCell = '<span class="qty-badge">' + _lotFmt(x.qty) + '</span>';
+                else if (x.state === 'none') qtyCell = '<span class="lot-none">Not on hand</span>';
+                else if (x.state === 'reading') qtyCell = '<i class="fa-solid fa-spinner fa-spin" style="color:#a0aec0;" title="Reading on hand…"></i>';
+                else if (x.state === 'error') qtyCell = '<span style="color:#a0aec0;" title="' + _lotEsc(_lot.ohErr) + '">—</span>';
+                else qtyCell = '<span style="color:#a0aec0;" title="On hand was read for the first ' + LOT_OH_MAX + ' lot numbers only">—</span>';
                 return '<tr>' +
-                    '<td><span class="lot-chip">' + (r.LotNumber || '') + '</span></td>' +
-                    '<td><strong>' + (r.ItemNumber || '') + '</strong></td>' +
-                    '<td>' + (r.ItemDescription || '') + '</td>' +
-                    '<td>' + (r.OrganizationCode || '') + '</td>' +
-                    '<td>' + (r.SubinventoryCode || '—') + '</td>' +
-                    '<td class="qty-badge">' + qty.toLocaleString() + '</td>' +
-                    '<td>' + (r.PrimaryUOMCode || r.UnitOfMeasure || '') + '</td>' +
-                    '<td>' + expiry + '</td>' +
-                    '<td><span style="color:' + statusColor + ';font-weight:600;">' + status + '</span></td>' +
+                    '<td><span class="lot-chip">' + _lotEsc(r.LotNumber) + '</span></td>' +
+                    '<td><strong>' + _lotEsc(r.ItemNumber) + '</strong></td>' +
+                    '<td>' + _lotEsc(r.ItemDescription) + '</td>' +
+                    '<td>' + _lotEsc(r.OrganizationCode) + '</td>' +
+                    '<td>' + (x.sub ? _lotEsc(x.sub) : '<span style="color:#cbd5e0;">—</span>') + '</td>' +
+                    '<td style="text-align:right;">' + qtyCell + '</td>' +
+                    '<td>' + _lotEsc(x.uom) + '</td>' +
+                    '<td style="white-space:nowrap;">' + (exp ? _lotEsc(exp) + ' ' : '') + _ilotDaysBadge(r._days) + '</td>' +
+                    '<td><span style="color:' + statusColor + ';font-weight:600;">' + _lotEsc(status) + '</span></td>' +
                     '</tr>';
             }).join('');
+            if (lines.length > shown.length) {
+                html += '<tr><td colspan="9" style="text-align:center;color:#718096;font-size:.8rem;">The first ' + LOT_DOM_MAX.toLocaleString() + ' of ' +
+                    lines.length.toLocaleString() + ' rows are shown — Excel has them all, or narrow the search.</td></tr>';
+            }
+            tbody.innerHTML = html;
+        }
+
+        /** The rows on screen (filters included) to Excel — saved through the app's Save dialog. */
+        function exportLotsToExcel() {
+            if (!_lot.lots || !_lot.lots.length) { alert('Search lots first.'); return; }
+            var lines = _lotLines();
+            if (!lines.length) { alert('No rows to export.'); return; }
+            var head = ['Lot Number', 'Item Number', 'Description', 'Organization', 'Subinventory', 'Onhand Qty', 'UOM', 'Origination Date', 'Expiry Date', 'Days to Expiry', 'Status'];
+            var data = lines.map(function (x) {
+                var r = x.r;
+                return [r.LotNumber || '', r.ItemNumber || '', r.ItemDescription || '', r.OrganizationCode || '', x.sub || '',
+                    x.qty != null ? x.qty : (x.state === 'none' ? 0 : ''), x.uom || '',
+                    (r.OriginationDate || '').slice(0, 10), (r.ExpirationDate || '').slice(0, 10),
+                    r._days === null || r._days === undefined ? '' : r._days, r.StatusCode || r.Status || r.LotStatus || ''];
+            });
+            var stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+            var fileName = 'Lots_' + INV_POD.pod() + '_' + stamp;
+            var btn = document.getElementById('lot-export-btn');
+
+            if (typeof ExcelJS === 'undefined') {
+                var csv = [head].concat(data).map(function (row) {
+                    return row.map(function (v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',');
+                }).join('\r\n');
+                _lotSave(fileName + '.csv', new TextEncoder().encode('﻿' + csv), 'CSV file (*.csv)|*.csv', 'text/csv');
+                return;
+            }
+            var wb = new ExcelJS.Workbook();
+            var ws = wb.addWorksheet('Lots');
+            ws.addRow(head);
+            data.forEach(function (row) { ws.addRow(row); });
+            ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+            ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4F46E5' } };
+            ws.views = [{ state: 'frozen', ySplit: 1 }];
+            ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: head.length } };
+            [16, 16, 36, 12, 14, 12, 8, 14, 12, 12, 12].forEach(function (w, i) { ws.getColumn(i + 1).width = w; });
+            ws.getColumn(6).numFmt = '#,##0.###';
+            btn.disabled = true;
+            wb.xlsx.writeBuffer().then(function (buf) {
+                _lotSave(fileName + '.xlsx', new Uint8Array(buf), 'Excel workbook (*.xlsx)|*.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+            }).catch(function (e) { alert('Excel export failed: ' + e.message); })
+              .then(function () { btn.disabled = false; });
+        }
+
+        /** Save a file through the app's Save dialog (host saveFileAs); a browser download outside the app. */
+        function _lotSave(fileName, bytes, filter, mime) {
+            function download() { _onhandDownloadBlob(new Blob([bytes], { type: mime }), fileName); }
+            if (!(window.chrome && window.chrome.webview)) { download(); return; }
+            var bin = '';
+            for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            _invSendToCS({ action: 'saveFileAs', fileName: fileName, base64: btoa(bin), filter: filter, title: 'Save the lots' }, function (err, res) {
+                if (err) { download(); return; }
+                if (res && res.ok) _lotFlash('Saved · ' + res.path);
+                else if (res && res.error) alert('Could not save the file: ' + res.error);
+            });
+        }
+
+        function _lotFlash(text) {
+            var c = document.getElementById('lot-count');
+            var was = c.textContent;
+            c.textContent = text;
+            c.title = text;
+            setTimeout(function () { if (c.textContent === text) c.textContent = was; }, 4000);
         }
 
         function clearLotSearch() {
+            _lot = { seq: _lot.seq + 1, lots: [], notes: [], ohState: 'idle' };   // drops replies still on the way
             _searchLotSelectedItems = [];
             _searchLotRenderChips();
-            ['lot-number','lot-org','lot-expiry-from','lot-expiry-to'].forEach(function (id) {
+            ['lot-number','lot-org','lot-expiry-from','lot-expiry-to','lot-grid-search'].forEach(function (id) {
                 var el = document.getElementById(id);
                 if (el) el.value = '';
             });
+            document.getElementById('lot-only-onhand').checked = false;
+            document.getElementById('lot-stats').style.display = 'none';
+            document.getElementById('lot-note').style.display = 'none';
             document.getElementById('lot-count').textContent = '0 records';
             document.getElementById('lot-tbody').innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-tags"></i><p>Enter a lot number or item and click Search.</p></div></td></tr>';
         }
