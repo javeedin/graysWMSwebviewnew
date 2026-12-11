@@ -2,7 +2,7 @@
  * Internet Search — Markets (window.ISM): an index strip, your watchlist with live prices (Yahoo Finance chart API
  * through the host's webFetch), 1-day sparklines, a heat map, price alerts, a stock page with a chart (1D … 5Y),
  * its news (Google News + Yahoo Finance) and an AI brief with sources, a market news feed and an AI market brief
- * that quotes the live prices exactly. Everything is kept on this PC (localStorage is.mkt.v1); prices refresh every
+ * that quotes the live prices exactly; the Sectors button opens the sector rotation tab (is-sectors.js). Everything is kept on this PC (localStorage is.mkt.v1); prices refresh every
  * minute while the tab is on screen.
  */
 var ISM = (function () {
@@ -21,7 +21,8 @@ var ISM = (function () {
         { k: 'results', label: 'Results', q: 'quarterly results profit India company Q3' },
         { k: 'ipo', label: 'IPOs', q: 'IPO subscription listing India' },
         { k: 'global', label: 'Global', q: 'global stock markets Wall Street Fed' },
-        { k: 'comm', label: 'Commodities', q: 'gold price crude oil price today' }
+        { k: 'comm', label: 'Commodities', q: 'gold price crude oil price today' },
+        { k: 'sectors', label: 'Sectors', q: 'sector stocks rally fall Nifty Bank IT Auto Pharma Metal FMCG Realty India' }
     ];
     var UP = '#047857', DOWN = '#b91c1c';
 
@@ -88,7 +89,7 @@ var ISM = (function () {
             '<div class="mk">' +
             '<div class="mk-top"><div class="mk-title"><i class="fas fa-chart-line"></i> Markets</div><span class="mk-status"></span><span class="sp"></span>' +
             '<div class="dd"><button class="btn mk-bell" title="Price alerts that fired"><i class="fas fa-bell"></i> <span class="mk-bell-n"></span></button><div class="dd-m mk-fired" hidden></div></div>' +
-            '<button class="btn mk-refresh"><i class="fas fa-rotate"></i> Refresh</button><button class="btn btn-primary mk-brief"><i class="fas fa-wand-magic-sparkles"></i> Market brief</button></div>' +
+            '<button class="btn mk-sectors" title="Sector rotation: which sectors are gaining, buy triggers and alerts"><i class="fas fa-layer-group"></i> Sectors</button><button class="btn mk-refresh"><i class="fas fa-rotate"></i> Refresh</button><button class="btn btn-primary mk-brief"><i class="fas fa-wand-magic-sparkles"></i> Market brief</button></div>' +
             '<div class="mk-briefbox"></div>' +
             '<div class="mk-strip"></div>' +
             '<div class="mk-body"><div class="mk-left"><div class="mk-wl-h"><b>Watchlist</b><span class="sp"></span>' +
@@ -101,6 +102,7 @@ var ISM = (function () {
             '</div>';
         el.querySelector('.mk-refresh').onclick = function () { refresh(true); loadNews(true); };
         el.querySelector('.mk-brief').onclick = marketBrief;
+        el.querySelector('.mk-sectors').onclick = function () { if (window.IS) IS.activate('launch-sectors'); };
         var bell = el.querySelector('.mk-fired');
         el.querySelector('.mk-bell').onclick = function (e) { e.stopPropagation(); bell.hidden = !bell.hidden; if (!bell.hidden && window.IS && IS.setBadge) IS.setBadge('launch-markets', 0); };
         document.addEventListener('click', function () { bell.hidden = true; });
