@@ -3,8 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Internet Search — IT Jobs</title>
+    <title>Internet Search</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="is.css">
     <style>
         * { box-sizing: border-box; }
         body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: #f4f6fb; color: #0f172a; }
@@ -20,6 +21,7 @@
         .btn-excel { background: #107c41; color: #fff; border-color: #107c41; }
         .btn-excel:hover { background: #0c6234; }
         .wrap { max-width: none; width: 100%; margin: 0; padding: 16px 24px 40px; }
+        .top-tag { font-size: 12px; color: #94a3b8; font-weight: 600; }
         .searchcard { background: #fff; border: 1px solid #e6eaf2; border-radius: 14px; padding: 16px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
         .searchrow { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
         .fld { flex: 1; min-width: 180px; }
@@ -41,7 +43,9 @@
 <body>
     <div class="topbar">
         <div class="brand"><i class="fas fa-globe"></i> Internet Search <small>PRIVATE</small> <small>v14.1.0</small></div>
+        <span class="top-tag">search anything · markets · knowledge · agents</span>
         <div class="spacer"></div>
+        <button class="btn" id="is-apis-btn" type="button" onclick="window.ISP &amp;&amp; ISP.open()" title="Connect Serper, Brave, Tavily or SerpApi for faster, more reliable results"><i class="fas fa-plug-circle-bolt"></i> Search APIs</button>
         <a class="btn" href="settings.html"><i class="fas fa-gear"></i> Setup &amp; Keys</a>
         <a class="btn" href="../Home/index.html"><i class="fas fa-house"></i> Home</a>
     </div>
@@ -53,45 +57,10 @@
         <!-- ── panels (launchers are fixed; result panels are added at runtime) ── -->
         <div id="is-panels">
 
-            <!-- ── LAUNCHER: IT Jobs ── -->
-            <div id="tab-jobs">
-                <div class="searchcard">
-                    <div class="searchrow">
-                        <div class="fld" style="flex:2;">
-                            <label>What (role / skill)</label>
-                            <input type="text" id="is-kw" placeholder="e.g. backend developer, react, devops, data engineer">
-                        </div>
-                        <div class="fld">
-                            <label>Where</label>
-                            <input type="text" id="is-loc" placeholder="India / Bengaluru / Hyderabad">
-                        </div>
-                        <button class="btn btn-primary" style="height:42px;" onclick="JobSearch.search()"><i class="fas fa-magnifying-glass"></i> Search</button>
-                    </div>
-                    <div class="checks">
-                        <label><input type="checkbox" id="is-india" onchange="JobSearch.toggleIndia(this.checked)"> India only</label>
-                        <label><input type="checkbox" id="is-remote" onchange="JobSearch.toggleRemote(this.checked)"> Remote only</label>
-                        <span style="color:#94a3b8;">For Google-style coverage (Indeed, LinkedIn, Naukri…) enable <b>Google Jobs (SerpApi)</b> or <b>Adzuna</b> in <b>Setup &amp; Keys</b>.</span>
-                    </div>
-                </div>
-                <div class="hint"><i class="fas fa-circle-info"></i> Each search opens its own results tab (so you can compare searches). Every tab has an <b>Export to Excel</b> button. Keyless sources (Greenhouse, Lever, Remotive, Arbeitnow) work with no setup.</div>
-            </div>
-
-            <!-- ── LAUNCHER: Oracle Customers (Ask the internet) ── -->
-            <div id="tab-oracle">
-                <div class="searchcard">
-                    <label style="display:block;font-size:11px;font-weight:800;color:#475569;margin-bottom:4px;text-transform:uppercase;letter-spacing:.3px;">Ask the internet</label>
-                    <textarea id="oc-q" placeholder="e.g. List Oracle Fusion customers in the UAE with their industry and which modules they use — as a table" style="width:100%;min-height:96px;padding:11px 13px;border:1px solid #e2e8f0;border-radius:10px;font-size:14px;font-family:inherit;resize:vertical;"></textarea>
-                    <div style="display:flex;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap;">
-                        <button class="btn btn-primary" onclick="OracleCustomers.ask()"><i class="fas fa-paper-plane"></i> Ask</button>
-                        <button class="btn" onclick="OracleCustomers.clear()">Clear</button>
-                        <span style="font-size:11px;color:#94a3b8;">Live internet search (add a SerpApi key in Setup &amp; Keys) · Ctrl+Enter to send · opens in a new tab · verify before relying.</span>
-                    </div>
-                    <div id="oc-warn" style="margin-top:6px;"></div>
-                    <div id="oc-chips" style="margin-top:11px;display:flex;gap:6px;flex-wrap:wrap;"></div>
-                </div>
-                <div class="hint"><i class="fas fa-circle-info"></i> Each question opens its own tab with an <b>Export to Excel</b> button. This tab searches the public internet — it does <b>not</b> query the local WMS database.</div>
-            </div>
-
+            <div id="tab-search"></div>
+            <div id="tab-markets"></div>
+            <div id="tab-kb"></div>
+            <div id="tab-agents"></div>
         </div>
     </div>
 
@@ -138,7 +107,8 @@
                 bar().innerHTML = tabs.map(function (t) {
                     var cls = 'is-tab' + (t.id === active ? ' active' : '');
                     var x = t.closable ? '<span class="is-x" onclick="event.stopPropagation();IS.close(\'' + t.id + '\')">✕</span>' : '';
-                    return '<div class="' + cls + '" onclick="IS.activate(\'' + t.id + '\')"><i class="fas ' + t.icon + '"></i> <span class="is-lbl">' + esc(t.title) + '</span>' + x + '</div>';
+                    var b = t.badge ? '<span class="is-badge">' + t.badge + '</span>' : '';
+                    return '<div class="' + cls + '" onclick="IS.activate(\'' + t.id + '\')"' + (t.closable ? ' onauxclick="if(event.button===1)IS.close(\'' + t.id + '\')"' : '') + '><i class="fas ' + t.icon + '"></i> <span class="is-lbl">' + esc(t.title) + '</span>' + b + x + '</div>';
                 }).join('');
             }
             function activate(id) {
@@ -174,9 +144,11 @@
                     setTimeout(function () { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (e) { } }, 1500);
                 } catch (e) { alert('Export failed: ' + e); }
             }
-            // Dependency-free "Export to Excel": an HTML table saved as .xls,
-            // which Excel opens natively (no CDN library needed).
+            function rename(id, title) { var t = find(id); if (t) { t.title = title; render(); } }
+            function setBadge(id, n) { var t = find(id); if (t) { t.badge = n > 99 ? '99+' : (n || ''); render(); } }
+            // "Export to Excel": an HTML table saved as .xls (Excel opens it natively) — through the app's Save dialog when it has one.
             function exportExcel(filename, columns, rows) {
+                if (window.ISC) return ISC.saveExcel(filename, columns, rows);
                 var thead = '<tr>' + columns.map(function (c) { return '<th style="background:#0f766e;color:#fff;border:1px solid #999;padding:4px 8px;text-align:left;">' + esc(c) + '</th>'; }).join('') + '</tr>';
                 var tbody = rows.map(function (r) {
                     return '<tr>' + r.map(function (c) { return '<td style="border:1px solid #ccc;padding:3px 8px;mso-number-format:\'\\@\';">' + esc(c == null ? '' : String(c)) + '</td>'; }).join('') + '</tr>';
@@ -191,17 +163,33 @@
                     '</head><body>' + table + '</body></html>';
                 triggerDownload(new Blob(['\ufeff' + wb], { type: 'application/vnd.ms-excel' }), filename);
             }
-            return { esc: esc, addLauncher: addLauncher, newResultTab: newResultTab, activate: activate, close: close, exportExcel: exportExcel };
+            return { esc: esc, addLauncher: addLauncher, newResultTab: newResultTab, activate: activate, close: close, rename: rename, setBadge: setBadge, exportExcel: exportExcel };
         })();
     </script>
 
-    <script src="jobsearch.js"></script>
-    <script src="oracle-customers.js"></script>
+    <script src="is-engine.js"></script>
+    <script src="is-core.js"></script>
+    <script src="is-apis.js"></script>
+    <script src="is-search.js"></script>
+    <script src="is-kb.js"></script>
+    <script src="is-agents.js"></script>
+    <script src="is-markets.js"></script>
     <script>
-        IS.addLauncher('launch-jobs', 'IT Jobs', 'fa-briefcase', document.getElementById('tab-jobs'), function () { JobSearch.init(); });
-        IS.addLauncher('launch-oracle', 'Oracle Customers', 'fa-database', document.getElementById('tab-oracle'), function () { OracleCustomers.init(); });
-        IS.activate('launch-jobs');
-        JobSearch.init();
+        (function () {
+            var mounted = {};
+            IS.addLauncher('launch-search', 'Search anything', 'fa-magnifying-glass', document.getElementById('tab-search'), function () { if (!mounted.s) { mounted.s = 1; ISS.mountLauncher(document.getElementById('tab-search')); } });
+            IS.addLauncher('launch-markets', 'Markets', 'fa-chart-line', document.getElementById('tab-markets'), function () { if (!mounted.m) { mounted.m = 1; ISM.mountLauncher(document.getElementById('tab-markets')); } else ISM.onShow(); });
+            IS.addLauncher('launch-kb', 'Knowledge', 'fa-book-bookmark', document.getElementById('tab-kb'), function () { if (!mounted.k) { mounted.k = 1; ISK.mountLauncher(document.getElementById('tab-kb')); } else ISK.refresh(); });
+            IS.addLauncher('launch-agents', 'Agents', 'fa-robot', document.getElementById('tab-agents'), function () { if (!mounted.a) { mounted.a = 1; ISA.mountLauncher(document.getElementById('tab-agents')); } else ISA.paint(); });
+            var start = (location.hash || '').replace('#', '');
+            IS.activate({ markets: 'launch-markets', knowledge: 'launch-kb', agents: 'launch-agents' }[start] || 'launch-search');
+            ISA.startWatches();
+            ISP.paintHeaderBtn(); ISP.ready();
+            if (start === 'apis') ISP.open();
+            document.addEventListener('keydown', function (e) {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); IS.activate('launch-search'); var q = document.getElementById('sa-q'); if (q) { q.focus(); q.select(); } }
+            });
+        })();
     </script>
 </body>
 </html>

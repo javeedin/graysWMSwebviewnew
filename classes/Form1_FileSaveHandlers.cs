@@ -61,7 +61,7 @@ namespace WMSApp
         /// <summary>What this exe can do that an older one could not — answered at once, so a page can tell (an older exe never answers).</summary>
         private void HandleHostCaps(WebView2 wv, string requestId)
         {
-            PostWebViewMessage(wv, JsonSerializer.Serialize(new { action = "hostCapsResponse", requestId, data = new { ok = true, saveDialog = "deferred" } }));
+            PostWebViewMessage(wv, JsonSerializer.Serialize(new { action = "hostCapsResponse", requestId, data = new { ok = true, saveDialog = "deferred", webAsk = true, webFetch = true, webApi = true } }));
         }
 
         private async Task HandleSaveFileAs(WebView2 wv, JsonElement root, string requestId)

@@ -2361,6 +2361,11 @@ navPanel.Controls.Add(wmsDevButton);
                                     await HandleModelAction(wv, action, root, requestId);
                                     break;
 
+                                // Internet Search (internetsearch/index.html): Claude web search with citations, safe page reads (Form1_WebSearchHandlers.cs)
+                                case var webAction when IsWebSearchAction(webAction):
+                                    await HandleWebSearchAction(wv, action, root, requestId);
+                                    break;
+
                                 // Agent Flow (agentflow/index.html): one Claude call per AI node / Build with AI (kill switch, audited)
                                 case var afAction when IsAgentFlowAction(afAction):
                                     await HandleAgentFlowAction(wv, action, root, requestId);
