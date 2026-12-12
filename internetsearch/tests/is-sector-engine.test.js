@@ -254,6 +254,59 @@ check('sectors: catalysts, risks and a news query', X.SECTORS.every((s) => s.cat
 check('sectors: NSE sectors have an index symbol, themes a basket only', X.SECTORS.every((s) => s.g === 'sector' ? s.idx.length >= 1 : s.idx.length === 0));
 check('sectors: symbols with & and - kept', X.SECTORS.some((s) => s.basket.some((m) => m.s === 'M&M.NS')) && X.SECTORS.some((s) => s.basket.some((m) => m.s === 'BAJAJ-AUTO.NS')));
 
+// seasonality: the same month in every year
+{
+    const SD = days(1700, '2020-01-01');
+    // flat all year, except May (+5 % across the month) and September (−3 % in 4 of the years, +1 % in the others)
+    const SC = []; let v = 1000;
+    for (let i = 0; i < SD.length; i++) {
+        const dt = new Date(SD[i] * 86400000), m = dt.getUTCMonth(), y = dt.getUTCFullYear();
+        const inM = SD.filter((d) => { const q = new Date(d * 86400000); return q.getUTCFullYear() === y && q.getUTCMonth() === m; }).length;
+        if (m === 4) v *= Math.pow(1.05, 1 / inM);
+        if (m === 8) v *= Math.pow(y === 2022 ? 1.01 : 0.97, 1 / inM);
+        SC.push(v);
+    }
+    const today = SD[SD.length - 1];
+    const tab = X.monthTable(SD, SC, today);
+    const may = tab.list.filter((x) => x.m === 4);
+    check('monthTable: May is +5 % every year, measured from the close before it', may.length >= 5 && may.every((x) => near(x.ret, 0.05, 1e-6)), may.map((x) => x.ret));
+    check('monthTable: a quiet month is 0 %, the path starts above 0 on its first day for May', near(tab.by['2021-2'].ret, 0, 1e-9) && tab.by['2021-4'].path[0] > 0 && near(tab.by['2021-4'].path[tab.by['2021-4'].path.length - 1], 0.05, 1e-6));
+    check('monthTable: the first month has no close before it and is left out', !tab.by['2020-0'] && !!tab.by['2020-1']);
+    const lastM = tab.list[tab.list.length - 1];
+    check('monthTable: the month today is in is not complete', !lastM.complete && tab.list[tab.list.length - 2].complete);
+    const sm = X.seasonMonth(tab, 4, 5);
+    check('seasonMonth: May over the last 5 complete years — 5 of 5 up, +5 % average, strong tailwind', sm.st.n === 5 && sm.st.hits === 5 && near(sm.st.avg, 0.05, 1e-6) && sm.st.label.k === 'tail2', sm.st);
+    const ty = X.seasonYears(4, 5, today);
+    check('seasonMonth: the years are the latest complete ones, oldest first (= seasonYears)', sm.cells.map((x) => x.y).join() === ty.join() && ty[4] === 2026, sm.cells.map((x) => x.y));
+    check('seasonMonth: the usual path climbs to about the month result', near(sm.st.avgPath[sm.st.avgPath.length - 1], 0.05, 0.005) && sm.st.avgPath[0] > 0 && sm.st.avgPath[0] < 0.01 && sm.st.loPath.every((q, k) => q <= sm.st.avgPath[k] + 1e-12 && sm.st.hiPath[k] >= sm.st.avgPath[k] - 1e-12));
+    const sep = X.seasonMonth(tab, 8, 4);
+    check('seasonMonth: September — down 3 of 4, headwind; best and worst years named', sep.st.hits === 1 && sep.st.label.k === 'head' && sep.st.best.y === 2022 && near(sep.st.best.ret, 0.01, 1e-6) && near(sep.st.worst.ret, -0.03, 1e-6), sep.st);
+    check('seasonMonth: 3 years of a flat month = mixed', X.seasonMonth(tab, 2, 3).st.label.k === 'mixed');
+    check('seasonLabel: 3 of 5 up needs 0.5 %+ on average to be a tailwind', X.seasonLabel({ n: 5, hits: 3, avg: 0.003 }).k === 'mixed' && X.seasonLabel({ n: 5, hits: 3, avg: 0.01 }).k === 'tail' && X.seasonLabel({ n: 5, hits: 2, avg: -0.003 }).k === 'mixed');
+    check('seasonLabel: fewer than 3 years = too few', X.seasonLabel({ n: 2, hits: 2, avg: 0.05 }).k === 'few' && X.seasonLabel({ n: 5, hits: 1, avg: -0.02 }).k === 'head2');
+    // this month while it runs: where it is against the usual path at the same day
+    const curM = X.ymOf(today) % 12, run = X.seasonMonth(tab, curM, 5);
+    check('seasonMonth: the running month is shown, not counted', run.cur && run.cur.y === Math.floor(X.ymOf(today) / 12) && run.cells.every((x) => x.y < run.cur.y) && run.cur.day >= 1, run.cur);
+    check('seasonMonth: running month vs the usual path at that day', run.cur.usual != null && near(run.cur.gap, run.cur.ret - run.cur.usual, 1e-12));
+    const yr = X.seasonYear(tab, 5);
+    check('seasonYear: twelve months, May the best', yr.length === 12 && yr.reduce((b, x) => (x.st.avg > b.st.avg ? x : b)).month === 4);
+    const yd = X.dayOf(Date.parse('2026-12-11T03:45:00Z'));
+    check('seasonYears: May in Dec 2026 = 2022…2026; December = 2021…2025', X.seasonYears(4, 5, yd).join() === '2022,2023,2024,2025,2026' && X.seasonYears(11, 5, yd).join() === '2021,2022,2023,2024,2025');
+    const ln = X.seasonLine({ n: 'Bank' }, sm, 'abs');
+    check('seasonLine: years up, average, each year and the label', /Bank in May, last 5 years: up 5 of 5, average \+5\.0%/.test(ln) && /2022 \+5\.0%, 2023/.test(ln) && /Strong tailwind/.test(ln), ln);
+    // vs Nifty: a sector that only matches the market has no seasonal lead
+    const rel = X.relOf(SC, SC.map((q) => q * 2));
+    check('relOf: the line against Nifty', rel.every((q) => near(q, 50, 1e-9)) && X.relOf([1, null], [2, 2])[1] === null);
+    // baskets that chain daily returns: a member that joins later does not jump the index
+    const a = [100, 110, 121, 121, 133.1], a2 = [10, 11, 12.1, 12.1, 13.31], b = [null, null, 50, 55, 60.5];
+    const ci = X.chainIndex([a, a2, b], 0.4);
+    check('chainIndex: starts once 2 members trade, a late member joins without a jump', ci[0] === 100 && near(ci[1], 110) && near(ci[2], 121) && near(ci[3], 121 * (1 + 0.1 / 3)) && near(ci[4], ci[3] * 1.1, 1e-9), ci);
+    check('chainIndex: nothing before enough members trade', X.chainIndex([[null, 1, 2], [null, null, 4], [null, 3, 3]], 0.6)[0] === null && X.chainIndex([[null, 1, 2], [null, null, 4], [null, 3, 3]], 0.6)[1] === 100);
+    const sp = X.spliceArr([10, 11, 12, 13, 14], [null, null, 120, 140, 150]);
+    check('spliceArr: the later series wins, the earlier one is scaled to meet it', sp.join() === [100, 110, 120, 140, 150].join(), sp);
+    check('spliceArr: either side missing', X.spliceArr(null, [1, 2]).join() === '1,2' && X.spliceArr([1, 2], null).join() === '1,2' && X.spliceArr([1, 2], [null, null]).join() === '1,2');
+}
+
 // text
 const line = X.sectorLine(X.SECTORS[3], As);
 check('sectorLine: level, returns, rotation and score', /IT: level/.test(line) && /growth score \d+\/100/.test(line) && /rotation (Leading|Weakening|Improving|Lagging) \(/.test(line), line);

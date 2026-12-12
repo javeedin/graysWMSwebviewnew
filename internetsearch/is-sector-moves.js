@@ -43,6 +43,7 @@ var ISXM = (function () {
         if (!o.range) o.range = 250;
         if (!o.dRange) o.dRange = 250;
         if (!o.sort) o.sort = 'turn';
+        if (['tl', 'month', 'all'].indexOf(o.view) < 0) o.view = 'tl';
         if (!o.pick || typeof o.pick !== 'object') o.pick = {};
         return o;
     }
@@ -127,11 +128,13 @@ var ISXM = (function () {
 
     // ─────────────── the movement map ───────────────
     function cardHtml() {
-        return '<div class="sx-card sx-mv-card"><div class="sx-h"><b>Sector movements</b><span class="muted">when each sector turned up or down — green up-moves, red down-moves</span><span class="sp"></span>' + ctlHtml() +
-            '<div class="seg sx-mvrng">' + RANGES.map(function (x) { return '<button data-r="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>' +
-            '<select class="sx-mvsort" title="Order of the sectors"><option value="turn">Latest turn first</option><option value="move">Strongest move now</option><option value="score">Growth score</option><option value="name">Name</option></select></div>' +
+        return '<div class="sx-card sx-mv-card"><div class="sx-h"><b>Sector movements</b><span class="muted sx-mvsub"></span><span class="sp"></span>' +
+            '<div class="seg sx-mvview" title="Over time, or the same month compared across the years"><button data-v="tl"><i class="fas fa-timeline"></i> Timeline</button><button data-v="month"><i class="fas fa-calendar-week"></i> Month by year</button><button data-v="all"><i class="fas fa-table-cells"></i> All months</button></div>' + ctlHtml() +
+            '<span class="sx-tlctl"><div class="seg sx-mvrng">' + RANGES.map(function (x) { return '<button data-r="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>' +
+            '<select class="sx-mvsort" title="Order of the sectors"><option value="turn">Latest turn first</option><option value="move">Strongest move now</option><option value="score">Growth score</option><option value="name">Name</option></select></span>' +
+            '<span class="sx-ssctl">' + ISXS.ctlHtml() + '</span></div>' +
             '<div class="sx-mvgrid"><div class="sx-mvmap"></div><div class="sx-mvside"><div class="sx-mvsh"><b>Latest turns</b><span class="muted"> · last 45 sessions · what caused them</span></div><div class="sx-mvturns"></div></div></div>' +
-            '<div class="sx-mvnote muted"></div></div>';
+            '<div class="sx-mvnote muted"></div><div class="sx-ssn" hidden></div></div>';
     }
     function wireCard(card) {
         wireCtl(card);
@@ -139,7 +142,10 @@ var ISXM = (function () {
         var so = card.querySelector('.sx-mvsort');
         so.value = mv().sort;
         so.onchange = function () { mv().sort = so.value; ctx.save(); paintMap(); };
+        each(card, '.sx-mvview [data-v]', function (b) { b.onclick = function () { mv().view = b.getAttribute('data-v'); ctx.save(); paintMap(); }; });
+        ISXS.wireCtl(card);
     }
+    var SUBS = { tl: 'when each sector turned up or down — green up-moves, red down-moves', month: 'one month across the years — how each sector usually does in it', all: 'every month over the years — the consolidated seasonal pattern' };
     function sortList(list) {
         var s = mv().sort;
         return list.sort(function (a, b) {
@@ -154,7 +160,12 @@ var ISXM = (function () {
         var root = ctx.el(), card = root && root.querySelector('.sx-mv-card');
         if (!card) return;
         paintCtl(card);
-        var o = mv();
+        var o = mv(), tl = o.view === 'tl';
+        each(card, '.sx-mvview [data-v]', function (b) { b.classList.toggle('on', b.getAttribute('data-v') === o.view); });
+        card.querySelector('.sx-mvsub').textContent = SUBS[o.view];
+        card.querySelector('.sx-tlctl').hidden = !tl; card.querySelector('.sx-ssctl').hidden = tl; card.querySelector('.sx-mvsens').hidden = !tl;
+        card.querySelector('.sx-mvgrid').hidden = !tl; card.querySelector('.sx-mvnote').hidden = !tl; card.querySelector('.sx-ssn').hidden = tl;
+        if (!tl) { ISXS.paint(card); return; }
         each(card, '.sx-mvrng [data-r]', function (b) { b.classList.toggle('on', +b.getAttribute('data-r') === o.range); });
         var box = card.querySelector('.sx-mvmap'), side = card.querySelector('.sx-mvturns'), note = card.querySelector('.sx-mvnote');
         var c = cal(), list = ctx.rows().filter(function (r) { return r.A && r.mv && swOf(r); });

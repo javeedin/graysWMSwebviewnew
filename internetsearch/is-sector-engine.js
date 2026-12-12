@@ -15,6 +15,9 @@
  *     line against Nifty), the cause of each turn (market vs sector, stocks, drivers, events, peers), how long moves
  *     like the current one lasted (Kaplan–Meier over every sector's moves), a health check of the move, days when
  *     many sectors turned together, and the growth score over time.
+ *   - seasonality: every calendar month of a long series (base = the close before the month), one month across the last
+ *     N years (years up, average, median, best / worst, the usual path through the month, this year against it), the
+ *     twelve months together; baskets that chain daily returns so members may join later, series spliced together.
  * Information, not investment advice: every rule is plain price maths and says so in its text.
  */
 (function (root, factory) {
@@ -360,7 +363,7 @@
     var WEIGHTS = { rs: 25, rot: 20, trend: 20, mom: 15, breadth: 10, room: 10 };
     var FACTOR_NAMES = { rs: 'Strength vs Nifty', rot: 'Rotation', trend: 'Trend', mom: 'Momentum', breadth: 'Breadth', room: 'Room to run' };
     function lin(x, lo, hi) { if (x == null || !isFinite(x)) return null; return Math.max(0, Math.min(100, (x - lo) / (hi - lo) * 100)); }
-    function pc(v, d) { return v == null || !isFinite(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(d == null ? 1 : d) + '%'; }
+    function pc(v, d) { if (v == null || !isFinite(v)) return '—'; var t = Math.abs(v * 100).toFixed(d == null ? 1 : d); return (+t === 0 ? '' : v > 0 ? '+' : '−') + t + '%'; }
     function num(v, d) {
         if (v == null || !isFinite(v)) return '—';
         var s = Math.abs(v).toFixed(d == null ? 2 : d).split('.');
@@ -947,6 +950,143 @@
             (health && health.score != null ? '; health ' + health.score + '/100 (' + health.verdict.n + ')' : '');
     }
 
+    // ─────────────── seasonality: the same month in every year ───────────────
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    var SEASON = {
+        tail2: { n: 'Strong tailwind', tone: 2, why: 'up in at least 4 of 5 years, by 1%+ on average' },
+        tail: { n: 'Tailwind', tone: 1, why: 'up in most years, by 0.5%+ on average' },
+        mixed: { n: 'Mixed', tone: 0, why: 'no reliable pattern — up some years, down others' },
+        head: { n: 'Headwind', tone: -1, why: 'down in most years, by 0.5%+ on average' },
+        head2: { n: 'Strong headwind', tone: -2, why: 'down in at least 4 of 5 years, by 1%+ on average' },
+        few: { n: 'Too few years', tone: 0, why: 'fewer than 3 years of this month in the prices' }
+    };
+    function ymOf(day) { var d = new Date(day * DAY); return d.getUTCFullYear() * 12 + d.getUTCMonth(); }
+    /** The series against Nifty (100 × sector / Nifty) — its monthly change is the sector's lead over the market. */
+    function relOf(c, bench) { return c.map(function (v, i) { return v != null && bench && bench[i] ? 100 * v / bench[i] : null; }); }
+    /** Equal-weight index that chains the daily returns of the members trading on both days — members may join or leave. */
+    function chainIndex(cols, minShare) {
+        var k = cols.length, n = k ? cols[0].length : 0, out = new Array(n), started = false;
+        var need = k < 2 ? 1 : Math.max(2, Math.ceil((minShare == null ? 0.4 : minShare) * k));
+        for (var i = 0; i < n; i++) {
+            if (!started) {
+                var have = 0;
+                for (var j = 0; j < k; j++) if (cols[j][i] != null) have++;
+                out[i] = have >= need && have ? 100 : null;
+                started = out[i] != null;
+                continue;
+            }
+            var sum = 0, cnt = 0;
+            for (var q = 0; q < k; q++) { var a = cols[q][i - 1], b = cols[q][i]; if (a != null && b != null && a > 0) { sum += b / a - 1; cnt++; } }
+            out[i] = out[i - 1] * (1 + (cnt ? sum / cnt : 0));
+        }
+        return out;
+    }
+    /** `late` wherever it has values; before its first value `early`, scaled to meet it (another base, a split, a basket before the index). */
+    function spliceArr(early, late) {
+        if (!late) return early ? early.slice() : null;
+        if (!early) return late.slice();
+        var f = -1;
+        for (var i = 0; i < late.length; i++) if (late[i] != null) { f = i; break; }
+        if (f < 0) return early.slice();
+        var out = late.slice(), base = null;
+        for (var j = f; j >= 0 && j >= f - 5; j--) if (early[j] != null) { base = early[j]; break; }
+        if (base == null || !base) return out;
+        var sc = late[f] / base;
+        for (var k = 0; k < f; k++) out[k] = early[k] == null ? null : early[k] * sc;
+        return out;
+    }
+    /**
+     * Every calendar month of an aligned series: base = the last close before the month (within 10 days), ret = the last
+     * close in it / base − 1, path = each trading day's close / base − 1, complete = today is in a later month.
+     */
+    function monthTable(days, c, today) {
+        var list = [], cur = null, todayYm = today == null ? null : ymOf(today);
+        for (var i = 0; i < days.length; i++) {
+            var ym = ymOf(days[i]);
+            if (!cur || cur.ym !== ym) { cur = { ym: ym, y: Math.floor(ym / 12), m: ym % 12, a: i, b: i }; list.push(cur); }
+            else cur.b = i;
+        }
+        var out = [], by = {};
+        list.forEach(function (x, j) {
+            var base = x.a - 1;
+            while (base >= 0 && c[base] == null) base--;
+            if (base < 0 || days[x.a] - days[base] > 10) return;
+            var last = x.b;
+            while (last >= x.a && c[last] == null) last--;
+            if (last < x.a) return;
+            var path = [];
+            for (var k = x.a; k <= x.b; k++) path.push(c[k] == null ? null : c[k] / c[base] - 1);
+            x.base = base; x.path = path; x.days = x.b - x.a + 1; x.ret = c[last] / c[base] - 1;
+            x.complete = todayYm == null ? j < list.length - 1 : x.ym < todayYm;
+            out.push(x); by[x.y + '-' + x.m] = x;
+        });
+        return { list: out, by: by };
+    }
+    function seasonLabel(st) {
+        if (!st || st.n < 3) return Object.assign({ k: 'few' }, SEASON.few);
+        var share = st.hits / st.n, k = 'mixed';
+        if (share >= 0.8 && st.avg >= 0.01) k = 'tail2';
+        else if (share >= 0.6 && st.avg >= 0.005) k = 'tail';
+        else if (share <= 0.2 && st.avg <= -0.01) k = 'head2';
+        else if (share <= 0.4 && st.avg <= -0.005) k = 'head';
+        return Object.assign({ k: k }, SEASON[k]);
+    }
+    /** One month over the years it covers: average, median, years up, best / worst, spread, the average path through the month. */
+    function seasonStats(cells) {
+        var r = cells.map(function (x) { return x.ret; }), n = r.length;
+        if (!n) return { n: 0, hits: 0, label: seasonLabel(null), avgPath: [], loPath: [], hiPath: [] };
+        var best = cells[0], worst = cells[0];
+        cells.forEach(function (x) { if (x.ret > best.ret) best = x; if (x.ret < worst.ret) worst = x; });
+        var avg = meanOf(r), sd = sdOf(r), maxLen = 0;
+        cells.forEach(function (x) { maxLen = Math.max(maxLen, x.path.length); });
+        var avgPath = [], loPath = [], hiPath = [];
+        for (var k = 0; k < maxLen; k++) {
+            var v = cells.map(function (x) { return x.path[k]; }).filter(function (q) { return q != null; });
+            if (v.length < Math.ceil(n / 2)) break;
+            avgPath.push(meanOf(v)); loPath.push(Math.min.apply(null, v)); hiPath.push(Math.max.apply(null, v));
+        }
+        var st = { n: n, avg: avg, med: median(r), hits: r.filter(function (v) { return v > 0; }).length, sd: sd, t: sd ? avg / (sd / Math.sqrt(n)) : null,
+            best: { y: best.y, ret: best.ret }, worst: { y: worst.y, ret: worst.ret }, avgPath: avgPath, loPath: loPath, hiPath: hiPath };
+        st.label = seasonLabel(st);
+        return st;
+    }
+    /**
+     * One month (0 = January) in the last `years` years it is complete, plus the same month this year while it runs
+     * (`cur`, not counted): where it is now against the usual path at the same trading day (`usual`, `gap`).
+     */
+    function seasonMonth(tab, month, years) {
+        var all = tab.list.filter(function (x) { return x.m === month; });
+        var done = all.filter(function (x) { return x.complete; }), cells = done.slice(-Math.max(1, years || 5));
+        var st = seasonStats(cells), cur = all.filter(function (x) { return !x.complete; })[0] || null, now = null;
+        if (cur) {
+            var k = cur.path.length - 1;
+            while (k >= 0 && cur.path[k] == null) k--;
+            var usual = k >= 0 && st.avgPath[Math.min(k, st.avgPath.length - 1)];
+            now = { y: cur.y, m: cur.m, a: cur.a, b: cur.b, ret: cur.ret, path: cur.path, day: k + 1, usual: usual == null || usual === false ? null : usual, gap: usual == null || usual === false ? null : cur.ret - usual };
+        }
+        return { month: month, cells: cells, cur: now, st: st };
+    }
+    /** The twelve months, each over its last `years` complete years. */
+    function seasonYear(tab, years) {
+        var out = [];
+        for (var m = 0; m < 12; m++) out.push(seasonMonth(tab, m, years));
+        return out;
+    }
+    /** The years a month view covers: the last `years` complete occurrences of the month before `today`. */
+    function seasonYears(month, years, today) {
+        var t = ymOf(today), y = Math.floor(t / 12), last = month < t % 12 ? y : y - 1, out = [];
+        for (var i = years - 1; i >= 0; i--) out.push(last - i);
+        return out;
+    }
+    function seasonLine(sec, sm, mode) {
+        var st = sm.st, name = MONTHS_LONG[sm.month];
+        if (!st.n) return sec.n + ' in ' + name + ': no years in the prices';
+        var hits = sm.cells.map(function (x) { return x.y + ' ' + pc(x.ret); }).join(', ');
+        return sec.n + (mode === 'rel' ? ' vs Nifty' : '') + ' in ' + name + ', last ' + st.n + ' years: up ' + st.hits + ' of ' + st.n + ', average ' + pc(st.avg) + ', median ' + pc(st.med) +
+            ' (' + hits + ') — ' + st.label.n + (sm.cur ? '; this year so far ' + pc(sm.cur.ret) + ' after ' + sm.cur.day + ' sessions' + (sm.cur.usual != null ? ' vs the usual ' + pc(sm.cur.usual) + ' by then' : '') : '');
+    }
+
     // ─────────────── alerts ───────────────
     var ALERT_TYPES = {
         trigger: 'A buy trigger fires',
@@ -1033,6 +1173,8 @@
         alertCond: alertCond, alertEval: alertEval, alertLabel: alertLabel, sectorLine: sectorLine, triggerLines: triggerLines, pc: pc, num: num,
         SENS: SENS, SENS_NAMES: SENS_NAMES, dShort: dShort, median: median, quant: quant, turnThreshold: turnThreshold, swings: swings, dirAt: dirAt,
         survival: survival, survAt: survAt, trendLife: trendLife, legHealth: legHealth, shiftCause: shiftCause, marketTurns: marketTurns,
-        scoreSeries: scoreSeries, movementLine: movementLine
+        scoreSeries: scoreSeries, movementLine: movementLine,
+        MONTHS: MONTHS, MONTHS_LONG: MONTHS_LONG, SEASON: SEASON, ymOf: ymOf, relOf: relOf, chainIndex: chainIndex, spliceArr: spliceArr, monthTable: monthTable,
+        seasonLabel: seasonLabel, seasonStats: seasonStats, seasonMonth: seasonMonth, seasonYear: seasonYear, seasonYears: seasonYears, seasonLine: seasonLine
     };
 });
