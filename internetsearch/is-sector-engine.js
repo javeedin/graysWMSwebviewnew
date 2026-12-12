@@ -10,7 +10,11 @@
  *   - a 0–100 growth score from six factors, each with its reason in words;
  *   - buy triggers with their levels (what has to happen for an opportunity) and their status now;
  *   - sector alerts (fire once per change), driver correlations, and a walk-forward check of how often a score
- *     like today's beat Nifty over the next month in the past two years.
+ *     like today's beat Nifty over the next month in the past two years;
+ *   - movements: turning points that never look ahead (a zigzag scaled to each sector's volatility, on the price or the
+ *     line against Nifty), the cause of each turn (market vs sector, stocks, drivers, events, peers), how long moves
+ *     like the current one lasted (Kaplan–Meier over every sector's moves), a health check of the move, days when
+ *     many sectors turned together, and the growth score over time.
  * Information, not investment advice: every rule is plain price maths and says so in its text.
  */
 (function (root, factory) {
@@ -594,6 +598,355 @@
         return { s: d.s, rel: d.rel, why: d.why, r1m: r1, r3m: r3, last: driverC[t], helps: helps, corr: corr(sectorC, driverC, 120) };
     }
 
+    // ─────────────── movements: when a sector turned up or down, why, and how long moves like it lasted ───────────────
+    var SENS = { fine: 0.75, normal: 1.25, broad: 2 };
+    var SENS_NAMES = { fine: 'Fine', normal: 'Normal', broad: 'Broad' };
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function dShort(d) { var x = new Date(d * DAY); return x.getUTCDate() + ' ' + MON[x.getUTCMonth()] + ' ' + String(x.getUTCFullYear()).slice(2); }
+    function meanOf(a) { return a.length ? a.reduce(function (s, v) { return s + v; }, 0) / a.length : null; }
+    function sdOf(a) { if (a.length < 2) return null; var m = meanOf(a); return Math.sqrt(a.reduce(function (s, v) { return s + (v - m) * (v - m); }, 0) / (a.length - 1)); }
+    function quant(a, q) {
+        if (!a.length) return null;
+        var s = a.slice().sort(function (x, y) { return x - y; }), p = (s.length - 1) * q, lo = Math.floor(p), hi = Math.ceil(p);
+        return s[lo] + (s[hi] - s[lo]) * (p - lo);
+    }
+    function median(a) { return quant(a, 0.5); }
+    function logRets(c, from, to) { var r = []; for (var i = Math.max(1, from); i <= to; i++) if (c[i] > 0 && c[i - 1] > 0) r.push(Math.log(c[i] / c[i - 1])); return r; }
+    /** A standard deviation that one outlier day cannot move: 1.4826 × the median absolute deviation. */
+    function robustSd(a) { if (a.length < 2) return null; var m = median(a); return 1.4826 * median(a.map(function (v) { return Math.abs(v - m); })); }
+    /**
+     * The size of a move that counts as a turn: `sens` × a month of this series' typical daily moves (its last year,
+     * measured robustly so one huge day does not redraw every past turn), at least `floor` and at most 25 %. Calm series
+     * get a small threshold, volatile ones a big one, so the swings of every sector are comparable.
+     */
+    function turnThreshold(c, sens, floor) {
+        var t = c.length - 1, r = logRets(c, t - 249, t), sd = r.length >= 30 ? robustSd(r) : null;
+        var k = typeof sens === 'number' ? sens : SENS[sens] || SENS.normal, f = floor == null ? 0.03 : floor;
+        return sd == null ? f : Math.max(f, Math.min(0.25, k * sd * Math.sqrt(21)));
+    }
+    function legOf(c, i0, i1, dir, thr, partial, at0, at1) {
+        return { dir: dir, i0: i0, i1: i1, v0: c[i0], v1: c[i1], ret: c[i1] / c[i0] - 1, len: i1 - i0, thr: thr, done: true, partial: !!partial, at0: at0, at1: at1 };
+    }
+    /**
+     * Turning points that never look ahead: a top is only called once the price has fallen `thr` from it (a bottom once
+     * it has risen `thr`), on the day that happens (`at`). Pivots {i, kind H|L, v, at}; legs between them
+     * {dir, i0, i1, ret, len, at0 (the start was confirmed), at1 (the end was confirmed), partial (the first)};
+     * cur = the move under way with its extreme, the level that would call it over (`turnLevel`) and how far that is.
+     */
+    function swings(c, thr) {
+        var n = c.length, s = -1;
+        for (var q = 0; q < n; q++) if (c[q] != null && c[q] > 0) { s = q; break; }
+        var out = { thr: thr, pivots: [], legs: [], cur: null, start: s, n: n };
+        if (s < 0) return out;
+        var dir = 0, hi = s, lo = s, ext = s, P = out.pivots, last = s;
+        for (var i = s + 1; i < n; i++) {
+            var x = c[i];
+            if (x == null || !(x > 0)) continue;
+            last = i;
+            if (dir === 0) {
+                if (x > c[hi]) hi = i;
+                if (x < c[lo]) lo = i;
+                if (i === hi && c[hi] >= c[lo] * (1 + thr)) { P.push({ i: lo, kind: 'L', v: c[lo], at: i }); dir = 1; ext = i; }
+                else if (i === lo && c[lo] <= c[hi] * (1 - thr)) { P.push({ i: hi, kind: 'H', v: c[hi], at: i }); dir = -1; ext = i; }
+            } else if (dir === 1) {
+                if (x >= c[ext]) ext = i;
+                else if (x <= c[ext] * (1 - thr)) { P.push({ i: ext, kind: 'H', v: c[ext], at: i }); dir = -1; ext = i; }
+            } else {
+                if (x <= c[ext]) ext = i;
+                else if (x >= c[ext] * (1 + thr)) { P.push({ i: ext, kind: 'L', v: c[ext], at: i }); dir = 1; ext = i; }
+            }
+        }
+        if (!P.length) return out;
+        if (P[0].i > s) out.legs.push(legOf(c, s, P[0].i, P[0].kind === 'L' ? -1 : 1, thr, true, null, P[0].at));
+        for (var k = 0; k + 1 < P.length; k++) out.legs.push(legOf(c, P[k].i, P[k + 1].i, P[k].kind === 'L' ? 1 : -1, thr, false, P[k].at, P[k + 1].at));
+        var lp = P[P.length - 1], d = lp.kind === 'L' ? 1 : -1, cur = legOf(c, lp.i, last, d, thr, false, lp.at, null);
+        cur.done = false; cur.ext = ext; cur.vExt = c[ext]; cur.retExt = c[ext] / lp.v - 1; cur.fromExt = c[last] / c[ext] - 1;
+        cur.turnLevel = d > 0 ? c[ext] * (1 - thr) : c[ext] * (1 + thr);
+        cur.turnDist = cur.turnLevel / c[last] - 1;
+        out.cur = cur;
+        return out;
+    }
+    /** The direction every day was in (+1 up, −1 down, 0 before the first turn) — for the movement map and trend breadth. */
+    function dirAt(sw, n) {
+        var d = new Array(n);
+        for (var i = 0; i < n; i++) d[i] = 0;
+        (sw.legs || []).concat(sw.cur ? [sw.cur] : []).forEach(function (l) { for (var j = l.i0 + 1; j <= l.i1 && j < n; j++) d[j] = l.dir; });
+        return d;
+    }
+    /** Kaplan–Meier: S(t) = the share of moves that lasted more than t sessions; moves still running count as "at least". */
+    function survival(obs) {
+        var o = (obs || []).filter(function (x) { return x && x.len > 0; }).sort(function (a, z) { return a.len - z.len; });
+        var atRisk = o.length, s = 1, steps = [{ t: 0, s: 1 }];
+        for (var i = 0; i < o.length;) {
+            var L = o[i].len, dn = 0, cn = 0;
+            while (i < o.length && o[i].len === L) { if (o[i].done) dn++; else cn++; i++; }
+            if (dn && atRisk) { s *= 1 - dn / atRisk; steps.push({ t: L, s: s }); }
+            atRisk -= dn + cn;
+        }
+        return { steps: steps, n: o.length };
+    }
+    function survAt(sv, t) { var s = 1; for (var i = 0; i < sv.steps.length && sv.steps[i].t <= t; i++) s = sv.steps[i].s; return s; }
+    /**
+     * How long the move under way may last, from every earlier move the same way (`pool`: legs of all sectors, finished
+     * and still running) and this sector's own (`own`): the chance it lasts 10 / 21 / 63 more sessions given its age,
+     * the remaining sessions at the 25th / 50th / 75th percentile, the typical length and size, a target at the typical
+     * size and how much of a typical move is done. History, not a forecast.
+     */
+    function trendLife(cur, pool, own) {
+        if (!cur) return null;
+        var a = cur.len, same = (pool || []).filter(function (l) { return l && l.dir === cur.dir && !l.partial && l !== cur; });
+        var doneL = same.filter(function (l) { return l.done !== false; });
+        var out = { age: a, n: doneL.length, dir: cur.dir };
+        if (doneL.length < 5) { out.few = true; return out; }
+        var sv = survival(same.map(function (l) { return { len: l.len, done: l.done !== false }; })), Sa = survAt(sv, a);
+        function rem(q) { for (var i = 1; i < sv.steps.length; i++) { var st = sv.steps[i]; if (st.t > a && st.s / Sa <= q + 1e-9) return st.t - a; } return null; }
+        out.Sa = Sa;
+        if (Sa <= 0.02) out.stretched = true;
+        else { out.p10 = survAt(sv, a + 10) / Sa; out.p21 = survAt(sv, a + 21) / Sa; out.p63 = survAt(sv, a + 63) / Sa; out.q25 = rem(0.75); out.med = rem(0.5); out.q75 = rem(0.25); }
+        var lens = doneL.map(function (l) { return l.len; }), mags = doneL.map(function (l) { return Math.abs(l.ret) / (l.thr || cur.thr); });
+        out.medLen = median(lens); out.q25Len = quant(lens, 0.25); out.q75Len = quant(lens, 0.75);
+        out.longer = lens.filter(function (x) { return x > a; }).length / lens.length;
+        out.medMag = median(mags);
+        out.target = cur.v0 * (1 + cur.dir * Math.min(0.95, out.medMag * cur.thr));
+        out.targetDist = out.target / cur.v1 - 1;
+        out.used = Math.abs(cur.retExt) / (out.medMag * cur.thr);
+        out.reached = cur.dir > 0 ? cur.vExt >= out.target : cur.vExt <= out.target;
+        var mine = (own || []).filter(function (l) { return l && l.dir === cur.dir && !l.partial && l.done !== false && l !== cur; });
+        out.ownN = mine.length;
+        if (mine.length) {
+            out.ownMedLen = median(mine.map(function (l) { return l.len; }));
+            out.ownMedRet = median(mine.map(function (l) { return l.ret; }));
+            out.ownLast = { len: mine[mine.length - 1].len, ret: mine[mine.length - 1].ret };
+        }
+        return out;
+    }
+    /**
+     * How healthy the move under way is: eight plain signals (room to the turn level, momentum divergence, stretch from
+     * the 50-day, the 20-day slope, breadth, rotation, the last week, age against history), each for / against / neutral,
+     * weighted into 0–100 with a verdict. `c` = the series the move is on (the price, or the line against Nifty).
+     */
+    function legHealth(cur, A, life, opts) {
+        if (!cur) return null;
+        opts = opts || {};
+        var c = opts.c || A.P.c, onPrice = !opts.c || opts.c === A.P.c, t = cur.i1, d = cur.dir, thr = cur.thr, sig = [];
+        var up = d > 0, word = up ? 'up' : 'down';
+        function add(k, w, s, text) { sig.push({ k: k, w: w, s: s, text: text }); }
+        // 1. room left before the turn level
+        var pb = -d * cur.fromExt, used = pb / thr;
+        add('room', 18, used <= 0.25 ? 1 : used <= 0.6 ? 0 : -1,
+            used <= 0.05 ? (up ? 'At the high of the move' : 'At the low of the move') + ' — nothing has given way yet' :
+                (up ? 'Off its high by ' : 'Up from its low by ') + pc(Math.abs(cur.fromExt)).replace('+', '') + ' — ' + Math.round(Math.min(1, used) * 100) + '% of the way to the turn level ' + num(cur.turnLevel));
+        // 2. momentum divergence at the latest extreme
+        var R = onPrice ? A.P.rsi : rsiArr(c, 14);
+        if (cur.ext - cur.i0 >= 10 && R[cur.ext] != null) {
+            var ref = null;
+            for (var i = cur.i0; i <= cur.ext - 5; i++) if (R[i] != null && (ref == null || (up ? R[i] > ref : R[i] < ref))) ref = R[i];
+            if (ref != null) {
+                var div = up ? R[cur.ext] < ref - 5 : R[cur.ext] > ref + 5;
+                add('divergence', 15, div ? -1 : 1, div ? (up ? 'Bearish divergence: the latest high came with weaker momentum (RSI ' + R[cur.ext].toFixed(0) + ' vs ' + ref.toFixed(0) + ' earlier)' : 'Bullish divergence: the latest low came with less selling force (RSI ' + R[cur.ext].toFixed(0) + ' vs ' + ref.toFixed(0) + ' earlier)') :
+                    'Momentum confirms the latest ' + (up ? 'high' : 'low') + ' (RSI ' + R[cur.ext].toFixed(0) + ')');
+            }
+        }
+        // 3. stretch from the 50-day average
+        var S50 = onPrice ? A.P.s50 : smaArr(c, 50), S20 = onPrice ? A.P.s20 : smaArr(c, 20);
+        if (S50[t] != null) {
+            var gap = c[t] / S50[t] - 1, st = d * gap / thr;
+            add('stretch', 12, st > 1.6 ? -1 : st >= 0 ? 1 : -1, st > 1.6 ? 'Stretched: ' + pc(Math.abs(gap)).replace('+', '') + (up ? ' above' : ' below') + ' the 50-day average — moves this far out usually pause' :
+                st >= 0 ? 'On the right side of the 50-day average (' + pc(gap) + ')' : 'Already back ' + (up ? 'below' : 'above') + ' the 50-day average (' + pc(gap) + ')');
+        }
+        // 4. the 20-day slope
+        if (S20[t] != null && S20[t - 5] != null) {
+            var sl = d * (S20[t] / S20[t - 5] - 1);
+            add('slope', 12, sl > 0 ? 1 : -1, sl > 0 ? 'The 20-day average still points ' + word : 'The 20-day average has turned against the move');
+        }
+        // 5. breadth of its stocks (price moves only)
+        if (onPrice && A.M && A.M.length) {
+            var b1 = breadthAt(A.M, t), b0 = breadthAt(A.M, t - 10);
+            if (b1 && b0) {
+                var db = d * (b1.above50 - b0.above50);
+                add('breadth', 10, db >= 5 ? 1 : db <= -5 ? -1 : 0, 'Stocks above their 50-day average: ' + b0.above50.toFixed(0) + '% → ' + b1.above50.toFixed(0) + '% in two weeks' + (db >= 5 ? ' — more joining' : db <= -5 ? ' — fewer taking part' : ''));
+            }
+        }
+        // 6. rotation heading
+        if (A.rot && A.rot.head && A.rot.head !== 'steady') {
+            var momUp = A.rot.head.indexOf('up') === 0, sr = (momUp ? 1 : -1) * d;
+            add('rotation', 10, sr, 'Rotation: ' + A.rot.q + ', ' + (HEAD[A.rot.head] || '') + (sr > 0 ? ' — with the move' : ' — against the move'));
+        }
+        // 7. the last week
+        if (c[t - 5]) {
+            var w1 = c[t] / c[t - 5] - 1, sw1 = Math.abs(w1) < thr * 0.1 ? 0 : (w1 > 0 ? 1 : -1) * d;
+            add('week', 8, sw1, 'Last week ' + pc(w1) + (sw1 > 0 ? ' — still moving ' + word : sw1 < 0 ? ' — against the move' : ' — flat'));
+        }
+        // 8. age against history
+        if (life && !life.few) {
+            var sa = life.stretched || life.longer < 0.25 ? -1 : life.longer > 0.6 ? 1 : 0;
+            add('age', 15, sa, life.stretched ? 'Older than almost every ' + word + '-move in two years (' + cur.len + ' sessions)' :
+                Math.round(life.longer * 100) + '% of past ' + word + '-moves ran longer than this one (' + cur.len + ' sessions so far, typical ' + Math.round(life.medLen) + ')');
+        }
+        var tw = 0, sum = 0;
+        sig.forEach(function (x) { tw += x.w; sum += x.w * x.s; });
+        var h = tw ? Math.round(50 + 50 * sum / tw) : null;
+        var verdict = h == null ? null : h >= 65 ? { k: 'go', n: 'Likely to continue' } : h >= 45 ? { k: 'mature', n: 'Maturing — watch the turn level' } : { k: 'late', n: 'Late — fragile' };
+        return { score: h, verdict: verdict, signals: sig };
+    }
+    /**
+     * Why a turn happened — what the data shows around it (associations, not proof):
+     *   market vs sector-specific (beta to Nifty over 120 sessions before the turn), which stocks led and how many joined,
+     *   breadth before / after, macro drivers that moved unusually and in the direction that fits the turn, events within
+     *   a week (overbought / oversold RSI, a 52-week high / low, 50 / 200-day crosses, the biggest day, the line against
+     *   Nifty crossing its average) and other sectors turning at the same time.
+     * inp: {days, c, bench, members [{s, n, c}], M (prep'd members, optional), drivers [{s, n, rel, why, c}], peers [{k, n, pivots}]};
+     * p = the pivot {i, kind, at}; opts {w: sessions after the turn to measure (10)}.
+     */
+    function shiftCause(inp, p, opts) {
+        opts = opts || {};
+        var c = inp.c, bc = inp.bench, n = c.length, w = opts.w || 10, dir = p.kind === 'L' ? 1 : -1, up = dir > 0;
+        var i0 = p.i, e = Math.min(n - 1, i0 + Math.max(w, Math.min(21, (p.at || i0) - i0))), span = e - i0;
+        var r = c[e] / c[i0] - 1, rb = bc && bc[e] && bc[i0] ? bc[e] / bc[i0] - 1 : null;
+        var xs = [], ys = [];
+        for (var i = Math.max(1, i0 - 120); i <= i0; i++) if (c[i] && c[i - 1] && bc && bc[i] && bc[i - 1]) { xs.push(bc[i] / bc[i - 1] - 1); ys.push(c[i] / c[i - 1] - 1); }
+        var beta = null;
+        if (xs.length >= 40) {
+            var mx = meanOf(xs), my = meanOf(ys), cv = 0, vx = 0;
+            for (var k = 0; k < xs.length; k++) { cv += (xs[k] - mx) * (ys[k] - my); vx += (xs[k] - mx) * (xs[k] - mx); }
+            beta = vx ? cv / vx : null;
+        }
+        var market = beta != null && rb != null ? beta * rb : null, specific = market != null ? r - market : null;
+        var share = market != null ? Math.abs(market) / ((Math.abs(market) + Math.abs(specific)) || 1) : null;
+        var kind = share == null ? null : share >= 0.65 ? 'market' : share <= 0.35 ? 'sector' : 'mixed';
+        // its stocks
+        var mem = (inp.members || []).map(function (m) { var a0 = m.c[i0], z = m.c[e]; return a0 && z ? { s: m.s, n: m.n, ret: z / a0 - 1 } : null; }).filter(Boolean);
+        var avg = mem.length ? meanOf(mem.map(function (m) { return m.ret; })) : null;
+        mem.forEach(function (m) { m.contrib = avg && avg * dir > 0 ? (m.ret / mem.length) / avg : null; });
+        mem.sort(function (a, z) { return dir * (z.ret - a.ret); });
+        var withT = mem.filter(function (m) { return m.ret * dir > 0; });
+        var pos = withT.reduce(function (s, m) { return s + Math.abs(m.ret); }, 0);
+        var conc = pos ? (withT.slice(0, 2).reduce(function (s, m) { return s + Math.abs(m.ret); }, 0)) / pos : null;
+        var M = inp.M || (inp.members || []).map(function (m) { return prep(m.c); });
+        var bBefore = M.length ? breadthAt(M, i0) : null, bAfter = M.length ? breadthAt(M, e) : null;
+        // macro drivers
+        var drivers = (inp.drivers || []).map(function (dv) {
+            var a1 = dv.c[i0], z1 = dv.c[e];
+            if (!a1 || z1 == null) return null;
+            var mv = z1 / a1 - 1, moves = [];
+            for (var j = Math.max(span || 1, i0 - 250); j <= i0; j++) if (dv.c[j] && dv.c[j - (span || 1)]) moves.push(dv.c[j] / dv.c[j - (span || 1)] - 1);
+            var sd = moves.length >= 30 ? sdOf(moves) : null, z = sd ? mv / sd : null;
+            var fits = dv.rel ? dv.rel * (mv > 0 ? 1 : -1) * dir > 0 : null;
+            return { s: dv.s, n: dv.n, rel: dv.rel, why: dv.why, move: mv, z: z, fits: fits, notable: z != null && Math.abs(z) >= 1 };
+        }).filter(Boolean).sort(function (a, z) { return Math.abs(z.z || 0) - Math.abs(a.z || 0); });
+        // events within a week of the turn
+        var P = inp.P || prep(c), ev = [], a0 = Math.max(1, i0 - 5), days = inp.days;
+        var dw = function (ix) { return days && days[ix] != null ? dShort(days[ix]) : 'session ' + ix; };
+        var ext = null, exI = -1;
+        for (var q = Math.max(0, i0 - 5); q <= i0; q++) if (P.rsi[q] != null && (ext == null || (up ? P.rsi[q] < ext : P.rsi[q] > ext))) { ext = P.rsi[q]; exI = q; }
+        if (ext != null) {
+            if (!up && ext >= 65) ev.push({ k: 'rsi', i: exI, w: ext >= 70 ? 0.6 : 0.35, short: 'RSI ' + ext.toFixed(0) + (ext >= 70 ? ' overbought' : ' stretched'), text: 'RSI reached ' + ext.toFixed(0) + ' at the top — ' + (ext >= 70 ? 'overbought, buyers were exhausted' : 'stretched') });
+            if (up && ext <= 35) ev.push({ k: 'rsi', i: exI, w: ext <= 30 ? 0.6 : 0.35, short: 'RSI ' + ext.toFixed(0) + (ext <= 30 ? ' oversold' : ' weak'), text: 'RSI fell to ' + ext.toFixed(0) + ' at the low — ' + (ext <= 30 ? 'oversold, sellers were exhausted' : 'weak, selling was stretched') });
+        }
+        if (i0 >= 200) {
+            if (!up && c[i0] >= maxIn(c, i0 - 249, i0)) ev.push({ k: 'hi52', i: i0, w: 0.5, short: 'topped at a 52-week high', text: 'The top was a new 52-week high — the rally ran out of buyers at the high' });
+            if (up && c[i0] <= minIn(c, i0 - 249, i0)) ev.push({ k: 'lo52', i: i0, w: 0.5, short: 'bottomed at a 52-week low', text: 'The low was a new 52-week low — a washout before the turn' });
+        }
+        [['s50', '50-day', 0.4], ['s200', '200-day', 0.5]].forEach(function (sp) {
+            var S = P[sp[0]];
+            for (var x = a0; x <= e; x++) {
+                if (S[x] == null || S[x - 1] == null || c[x - 1] == null) continue;
+                var crossUp = c[x] > S[x] && c[x - 1] <= S[x - 1], crossDn = c[x] < S[x] && c[x - 1] >= S[x - 1];
+                if ((up && crossUp) || (!up && crossDn)) {
+                    ev.push({ k: 'cross' + sp[0].slice(1), i: x, w: sp[2], short: (up ? 'back above' : 'broke') + ' the ' + sp[1], text: (up ? 'Climbed back above' : 'Broke below') + ' the ' + sp[1] + ' average (' + num(S[x]) + ') on ' + dw(x) });
+                    break;
+                }
+            }
+        });
+        var dr = [], bigI = -1, big = 0;
+        for (var y = Math.max(1, i0 - 120); y < i0; y++) if (c[y] && c[y - 1]) dr.push(c[y] / c[y - 1] - 1);
+        var dsd = dr.length >= 30 ? sdOf(dr) : null;
+        for (var b = a0; b <= e; b++) if (c[b] && c[b - 1]) { var rr = c[b] / c[b - 1] - 1; if (rr * dir > big) { big = rr * dir; bigI = b; } }
+        if (dsd && bigI >= 0 && big / dsd >= 2.5) {
+            var bm = bc && bc[bigI] && bc[bigI - 1] ? bc[bigI] / bc[bigI - 1] - 1 : null;
+            ev.push({ k: 'bigday', i: bigI, w: 0.5, short: 'a ' + pc(big * dir) + ' day', text: 'Its biggest day: ' + pc(big * dir) + ' on ' + dw(bigI) + (bm != null ? ' (Nifty ' + pc(bm) + ')' : '') + ' — ' + (big / dsd).toFixed(1) + '× a normal day' });
+        }
+        if (bc) {
+            var ratio = c.map(function (v, ix) { return v != null && bc[ix] ? v / bc[ix] : null; }), rs50 = smaArr(ratio, 50);
+            for (var z2 = a0; z2 <= e; z2++) {
+                if (rs50[z2] == null || rs50[z2 - 1] == null || ratio[z2 - 1] == null) continue;
+                if ((up && ratio[z2] > rs50[z2] && ratio[z2 - 1] <= rs50[z2 - 1]) || (!up && ratio[z2] < rs50[z2] && ratio[z2 - 1] >= rs50[z2 - 1])) {
+                    ev.push({ k: 'rsline', i: z2, w: 0.45, short: up ? 'started beating Nifty' : 'started trailing Nifty', text: (up ? 'Started beating Nifty again' : 'Started trailing Nifty') + ' — the line against Nifty crossed its 50-day average on ' + dw(z2) });
+                    break;
+                }
+            }
+        }
+        // other sectors turning the same way within a week
+        var peers = (inp.peers || []).filter(function (pp) { return (pp.pivots || []).some(function (x) { return x.kind === p.kind && Math.abs(x.i - i0) <= 5; }); }).map(function (pp) { return pp.n; });
+        // reasons, strongest first
+        var R = [];
+        if (kind === 'market') R.push({ k: 'market', w: 0.9, short: 'Market-wide', text: (up ? 'Turned up' : 'Turned down') + ' with the whole market — Nifty ' + pc(rb) + ' in the same ' + span + ' sessions; with its usual sensitivity (beta ' + beta.toFixed(2) + ') that explains about ' + Math.round(share * 100) + '% of the move' });
+        else if (kind === 'sector') R.push({ k: 'sector', w: 0.95, short: 'Sector-specific', text: 'Its own move — the sector ' + pc(r) + ' while Nifty ' + pc(rb) + ' over ' + span + ' sessions: about ' + Math.round((1 - share) * 100) + '% of the move was the sector itself' });
+        else if (kind === 'mixed') R.push({ k: 'mixed', w: 0.7, short: 'Part market, part sector', text: 'Part market, part sector: Nifty ' + pc(rb) + ' explains about ' + Math.round(share * 100) + '%, the rest (' + pc(specific) + ') was the sector itself' });
+        if (mem.length >= 3) {
+            var sh = withT.length / mem.length, nm = function (m) { return m.n + ' ' + pc(m.ret); };
+            if (sh >= 0.75) R.push({ k: 'broad', w: 0.7, short: withT.length + '/' + mem.length + ' stocks', text: withT.length + ' of ' + mem.length + ' stocks turned ' + (up ? 'up' : 'down') + ' with it — a broad move (led by ' + withT.slice(0, 2).map(nm).join(', ') + ')' });
+            else if (conc != null && conc >= 0.6 && withT.length) R.push({ k: 'narrow', w: 0.75, short: 'led by ' + withT[0].n, text: 'Driven by a few stocks: ' + withT.slice(0, 2).map(nm).join(', ') + ' — only ' + withT.length + ' of ' + mem.length + ' moved with it' });
+            else R.push({ k: 'members', w: 0.45, short: withT.length + '/' + mem.length + ' stocks', text: withT.length + ' of ' + mem.length + ' stocks moved with the turn' + (withT.length ? '; the biggest: ' + withT.slice(0, 2).map(nm).join(', ') : '') });
+        }
+        drivers.filter(function (x) { return x.notable && x.fits; }).slice(0, 2).forEach(function (x) {
+            R.push({ k: 'driver', w: Math.min(0.85, 0.3 + Math.abs(x.z) * 0.15), short: x.n + ' ' + pc(x.move), text: x.n + ' ' + pc(x.move) + ' (' + Math.abs(x.z).toFixed(1) + '× a normal ' + span + '-session move) — ' + x.why });
+        });
+        ev.forEach(function (x) { R.push(x); });
+        if (peers.length) R.push({ k: 'peers', w: peers.length >= 3 ? 0.55 : 0.3, short: 'with ' + peers.length + ' other sector' + (peers.length > 1 ? 's' : ''), text: 'Not alone: ' + peers.length + ' other sector' + (peers.length > 1 ? 's' : '') + ' turned ' + (up ? 'up' : 'down') + ' within a week (' + peers.slice(0, 4).join(', ') + (peers.length > 4 ? ' …' : '') + ')' });
+        R.sort(function (a, z) { return z.w - a.w; });
+        var first = R.filter(function (x) { return x.k === kind; })[0], rest = R.filter(function (x) { return x !== first; }).slice(0, 2);
+        var headline = (first ? [first.short] : []).concat(rest.map(function (x) { return x.short; })).join(' · ');
+        return {
+            p: p, dir: dir, i0: i0, e: e, span: span, ret: r, nifty: rb, beta: beta, market: market, specific: specific, share: share, kind: kind,
+            members: { n: mem.length, with: withT.length, list: mem, conc: conc }, breadth: { before: bBefore ? bBefore.above50 : null, after: bAfter ? bAfter.above50 : null },
+            drivers: drivers, events: ev, peers: peers, reasons: R, headline: headline
+        };
+    }
+    /** Days on which many sectors turned the same way within `win` sessions (≥ `minShare` of them and at least 3). */
+    function marketTurns(list, n, win, minShare) {
+        win = win || 5; minShare = minShare || 0.35;
+        var tot = list.length, out = [];
+        if (!tot) return out;
+        ['L', 'H'].forEach(function (kind) {
+            var cand = [];
+            for (var i = 0; i < n; i++) {
+                var secs = [], idx = [];
+                list.forEach(function (x) {
+                    var hit = (x.pivots || []).filter(function (q) { return q.kind === kind && q.i >= i && q.i < i + win; })[0];
+                    if (hit) { secs.push(x.k); idx.push(hit.i); }
+                });
+                if (secs.length >= 3 && secs.length / tot >= minShare) cand.push({ i: Math.round(median(idx)), kind: kind, dir: kind === 'L' ? 1 : -1, n: secs.length, share: secs.length / tot, secs: secs });
+            }
+            cand.sort(function (a, z) { return z.n - a.n || a.i - z.i; });
+            var acc = [];
+            cand.forEach(function (cn) { if (!acc.some(function (a) { return Math.abs(a.i - cn.i) < win * 2; })) acc.push(cn); });
+            out = out.concat(acc);
+        });
+        return out.sort(function (a, z) { return a.i - z.i; });
+    }
+    /** The growth score over time (lite analysis every `step` sessions, completed weeks only) — [{i, s, q}]. */
+    function scoreSeries(inp, from, step) {
+        var n = inp.days.length, P = inp.P || prep(inp.c), B = inp.B || prep(inp.bench);
+        var M = inp.M || (inp.members || []).map(function (x) { return prep(x.c); }), W = inp.W || weekEnds(inp.days).slice(0, -1), out = [];
+        step = step || 1;
+        var at = function (t) { var A = analyse({ days: inp.days, P: P, B: B, M: M, W: W }, { at: t, lite: true, live: true }); if (A && A.score != null) out.push({ i: t, s: A.score, q: A.rot ? A.rot.q : '' }); };
+        for (var t = Math.max(200, from || 0); t < n; t += step) at(t);
+        if (n - 1 >= 200 && (!out.length || out[out.length - 1].i !== n - 1)) at(n - 1);
+        return out;
+    }
+    /** One line for the AI / exports. */
+    function movementLine(sec, sw, life, health, days, mode) {
+        var cur = sw && sw.cur;
+        if (!cur) return sec.n + (mode === 'rel' ? ' vs Nifty' : '') + ': no clear move yet';
+        var dd = function (ix) { return days && days[ix] != null ? dayStr(days[ix]) : 'session ' + ix; };
+        var last = sw.pivots.length > 1 ? sw.pivots[sw.pivots.length - 2] : null;
+        return sec.n + (mode === 'rel' ? ' vs Nifty' : '') + ': ' + (cur.dir > 0 ? 'UP' : 'DOWN') + '-move since ' + dd(cur.i0) + ' (confirmed ' + dd(cur.at0) + ', ' + cur.len + ' sessions, ' + pc(cur.ret) + ', ' + (cur.dir > 0 ? 'high ' : 'low ') + num(cur.vExt) + ')' +
+            '; turn level ' + num(cur.turnLevel) + ' (' + pc(cur.turnDist) + ' away)' + (last ? '; before that ' + (last.kind === 'H' ? 'a fall' : 'a rise') + ' from ' + dd(last.i) : '') +
+            (life && !life.few ? '; moves like it lasted a median ' + Math.round(life.medLen) + ' sessions, ' + (life.stretched ? 'this one is older than almost all' : Math.round(life.longer * 100) + '% ran longer than this one, median ' + (life.med == null ? 'many' : life.med) + ' more sessions') : '') +
+            (health && health.score != null ? '; health ' + health.score + '/100 (' + health.verdict.n + ')' : '');
+    }
+
     // ─────────────── alerts ───────────────
     var ALERT_TYPES = {
         trigger: 'A buy trigger fires',
@@ -604,7 +957,9 @@
         moveDown: 'Falls in a day by',
         above: 'Index goes above',
         below: 'Index goes below',
-        rsTurn: 'Starts beating Nifty (1-month)'
+        rsTurn: 'Starts beating Nifty (1-month)',
+        turnUp: 'Movement turns up',
+        turnDown: 'Movement turns down'
     };
     /** The condition of one alert against a sector's analysis → true / false / null (no data). */
     function alertCond(a, A) {
@@ -619,6 +974,10 @@
             case 'above': return A.m.price >= +a.v;
             case 'below': return A.m.price <= +a.v;
             case 'rsTurn': return A.m.rs1m == null ? null : A.m.rs1m > 0;
+            case 'turnUp': case 'turnDown': {
+                var sw = A.mvs && A.mvs[(a.mode || 'abs') + ':' + (a.sens || 'normal')];
+                return sw && sw.cur ? sw.cur.dir === (a.type === 'turnUp' ? 1 : -1) : null;
+            }
         }
         return null;
     }
@@ -647,6 +1006,7 @@
             case 'above': return 'Above ' + num(+a.v);
             case 'below': return 'Below ' + num(+a.v);
             case 'rsTurn': return 'Starts beating Nifty';
+            case 'turnUp': case 'turnDown': return 'Turns ' + (a.type === 'turnUp' ? 'up' : 'down') + (a.mode === 'rel' ? ' against Nifty' : '') + (a.sens && a.sens !== 'normal' ? ' (' + (SENS_NAMES[a.sens] || a.sens).toLowerCase() + ' swings)' : '');
         }
         return a.type;
     }
@@ -670,6 +1030,9 @@
         smaArr: smaArr, emaArr: emaArr, rsiArr: rsiArr, prep: prep, retAt: retAt, excess: excess, metricsAt: metricsAt, breadthAt: breadthAt,
         weekEnds: weekEnds, rrgSeries: rrgSeries, quadrant: quadrant, heading: heading, score: score, outlookOf: outlookOf, triggers: triggers,
         analyse: analyse, leaders: leaders, evidence: evidence, corr: corr, driverView: driverView,
-        alertCond: alertCond, alertEval: alertEval, alertLabel: alertLabel, sectorLine: sectorLine, triggerLines: triggerLines, pc: pc, num: num
+        alertCond: alertCond, alertEval: alertEval, alertLabel: alertLabel, sectorLine: sectorLine, triggerLines: triggerLines, pc: pc, num: num,
+        SENS: SENS, SENS_NAMES: SENS_NAMES, dShort: dShort, median: median, quant: quant, turnThreshold: turnThreshold, swings: swings, dirAt: dirAt,
+        survival: survival, survAt: survAt, trendLife: trendLife, legHealth: legHealth, shiftCause: shiftCause, marketTurns: marketTurns,
+        scoreSeries: scoreSeries, movementLine: movementLine
     };
 });

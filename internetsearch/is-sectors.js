@@ -7,6 +7,9 @@
  * alerts and a walk-forward check. This page draws it: hero cards, the rotation graph, the sector table, a sector page
  * (charts, score, what has to happen, drivers, leaders, evidence, news, AI brief), sector alerts (this PC + optional
  * Teams / e-mail through fusionSqlWatchAlert) and an AI sector outlook with sources. Settings and alerts in is.sec.v1.
+ * Movements (turns up / down, their causes, how long moves last, the movement map, "since your last look") are drawn by
+ * is-sector-moves.js (ISXM). Kept on this PC as well (WMS 2.0 DuckDB through ISC.DB): the prices (w2_sx_px, so a cleared
+ * page storage does not read two years again), the AI outlooks and briefs (w2_sx_ai) and the sector news (w2_sx_news).
  * Information, not investment advice.
  */
 var ISX = (function () {
@@ -17,13 +20,14 @@ var ISX = (function () {
     var QTINT = { Leading: '#effaf1', Weakening: '#fdf8ea', Lagging: '#fdf0f0', Improving: '#eef5fd' };
     var QORDER = { Leading: 0, Improving: 1, Weakening: 2, Lagging: 3 };
     var COLS = [
-        { k: 'name', l: 'Sector' }, { k: 'score', l: 'Growth score' }, { k: 'rot', l: 'Rotation' }, { k: 'stage', l: 'Trend' },
+        { k: 'name', l: 'Sector' }, { k: 'score', l: 'Growth score' }, { k: 'rot', l: 'Rotation' }, { k: 'stage', l: 'Trend' }, { k: 'move', l: 'Movement' },
         { k: 'chg1d', l: '1D' }, { k: 'r1w', l: '1W' }, { k: 'r1m', l: '1M' }, { k: 'r3m', l: '3M' }, { k: 'r6m', l: '6M' }, { k: 'r1y', l: '1Y' },
         { k: 'rs3m', l: 'vs Nifty 3M' }, { k: 'breadth', l: 'Breadth' }, { k: 'setups', l: 'Buy setups' }
     ];
 
     var S = load(), H = loadH(), RES = {}, CAL = null, DRV = {}, NIFTY = null, EVI = {}, NEWS = {}, BRIEF = {};
     var el = null, busy = false, prog = { done: 0, total: 0, phase: '' }, lastAt = 0, lastErr = '', timer = null, bgTimer = null, chartRange = 250;
+    var DIRTY = {}, pxMode = '', OUTLOOKS = [];
 
     function load() {
         var d = { sel: 'it', sort: 'score', dir: -1, rrg: 'weekly', tail: 8, show: 'all', alerts: [], fired: [], custom: [], deliver: { on: false, hook: '', email: '' } };
@@ -63,8 +67,38 @@ var ISX = (function () {
                 return JSON.stringify(o);
             }
             try { localStorage.setItem(HKEY, payload(false)); }
-            catch (e) { try { localStorage.setItem(HKEY, payload(true)); } catch (e2) { /* storage full — kept in memory only */ } }
+            catch (e) { try { localStorage.setItem(HKEY, payload(true)); } catch (e2) { /* storage full — kept in DuckDB / memory only */ } }
+            savePx();
         }, 400);
+    }
+    /** The prices are kept in DuckDB too (only when the app has it — the page storage is the copy otherwise). */
+    function pxRow(k) { var x = H[k]; return { sym: k, read_at: String(x.at || ''), nm: x.nm || '', bad: x.bad ? String(x.bad) : '', err: x.err || '', v: x.s ? JSON.stringify(enc(x.s)) : '' }; }
+    function savePx() {
+        if (pxMode !== 'duck') return;
+        var syms = Object.keys(DIRTY).filter(function (k) { return H[k]; });
+        if (!syms.length) return;
+        DIRTY = {};
+        C.DB.put('w2_sx_px', { sym: syms }, syms.map(pxRow)).then(null, function () { syms.forEach(function (k) { DIRTY[k] = 1; }); });
+    }
+    function loadPx() {
+        return C.DB.ready().then(function (mode) {
+            pxMode = mode;
+            if (mode !== 'duck') return 0;
+            return C.DB.select('w2_sx_px', {}).then(function (rows) {
+                var got = 0, have = {};
+                rows.forEach(function (x) {
+                    have[x.sym] = 1;
+                    var at = +x.read_at || 0, h = H[x.sym];
+                    if (h && (h.at || 0) >= at && h.s) return;
+                    var s = null; try { s = x.v ? dec(JSON.parse(x.v)) : null; } catch (e) { s = null; }
+                    H[x.sym] = { at: at, nm: x.nm || '', bad: x.bad ? +x.bad : 0, err: x.err || '', s: s }; got++;
+                });
+                // prices this page has and DuckDB has not (or older) go there once
+                Object.keys(H).forEach(function (k) { if (!have[k] && H[k].s) DIRTY[k] = 1; });
+                savePx();
+                return got;
+            }, function () { return 0; });
+        });
     }
 
     // ─────────────── the clock (India) ───────────────
@@ -98,10 +132,11 @@ var ISX = (function () {
                 var q = E.parseChart(j), s = X.fromPoints(q.points);
                 if (!s.d.length) throw new Error('No prices');
                 H[sym] = { at: Date.now(), nm: q.short || q.name || sym, s: X.mergeSeries(full ? null : h && h.s, s, 520) };
+                DIRTY[sym] = 1;
                 return true;
             }).then(null, function (e) {
                 // a read that failed, or an answer without prices ("symbol may be delisted"): remember it, try again later
-                if (!h || !h.s) H[sym] = { at: Date.now(), bad: Date.now(), err: e.message };
+                if (!h || !h.s) { H[sym] = { at: Date.now(), bad: Date.now(), err: e.message }; DIRTY[sym] = 1; }
                 throw e;
             });
     }
@@ -160,10 +195,12 @@ var ISX = (function () {
             if (!c) { RES[sec.k] = { sec: sec, A: null, src: '', nMem: members.length }; return; }
             var A = null;
             try { A = X.analyse({ days: days, bench: bench, c: c, members: members, B: BP }, { live: true, rrg: S.rrg, tail: S.tail }); } catch (e) { A = null; }
-            RES[sec.k] = { sec: sec, A: A, src: src, sym: sym, nMem: members.length, c: c };
+            RES[sec.k] = { sec: sec, A: A, src: src, sym: sym, nMem: members.length, c: c, mv: ISXM.movesOf(c, bench) };
+            if (A) A.mvs = RES[sec.k].mv;
         });
         X.DRIVERS.forEach(function (d) { var h = H[d.s]; if (h && h.s) DRV[d.s] = X.alignTo(days, h.s); });
         checkAlerts();
+        ISXM.afterCompute();
     }
     function rows() {
         return visibleSectors().map(function (s) { return RES[s.k] || { sec: s, A: null }; });
@@ -177,6 +214,7 @@ var ISX = (function () {
             case 'stage': return A.stage ? { 2: 4, 1: 3, 3: 2, 4: 1 }[A.stage.k] : null;
             case 'breadth': return A.br ? A.br.above50 : null;
             case 'setups': return A.counts.met * 10 + A.counts.near;
+            case 'move': return ISXM.moveSort(r);
             default: return A.m[k];
         }
     }
@@ -238,16 +276,19 @@ var ISX = (function () {
             '<div class="sx-prog" hidden><i></i></div>' +
             '<div class="sx-aibox"></div>' +
             '<div class="sx-hero"></div>' +
+            '<div class="sx-card sx-since" hidden></div>' +
             '<div class="sx-body"><div class="sx-card sx-rrg-card"><div class="sx-h"><b>Where the money is moving</b><span class="muted sx-rrg-sub"></span><span class="sp"></span>' +
             '<select class="sx-tail" title="Tail length"><option value="4">4-period tail</option><option value="8">8-period tail</option><option value="12">12-period tail</option></select></div>' +
             '<div class="sx-rrg"></div><div class="sx-legend"></div></div>' +
             '<div class="sx-card sx-setups-card"><div class="sx-h"><b>Buy setups</b><span class="muted">signals now and the ones close, with the level that has to be crossed</span></div><div class="sx-setups"></div></div></div>' +
+            ISXM.cardHtml() +
             '<div class="sx-card sx-tbl-card"><div class="sx-h"><b>Sector scoreboard</b><span class="muted">click a sector for its page</span><span class="sp"></span>' +
             '<button class="btn sm sx-add" title="Your own basket of stocks, tracked like a sector"><i class="fas fa-plus"></i> Add a theme</button>' +
             '<button class="btn sm sx-xls" title="Export the scoreboard"><i class="fas fa-file-excel"></i> Excel</button></div><div class="sx-tbl"></div></div>' +
             '<div class="sx-card sx-detail"></div>' +
             '<div class="sx-foot muted"><i class="fas fa-circle-info"></i> Computed on this PC from daily NSE closes (Yahoo Finance). Sector indices where Yahoo has them; themes and any index it cannot read are equal-weight baskets of their leading stocks. ' +
-            'The rotation graph is an open approximation of relative rotation (RS-Ratio / RS-Momentum vs Nifty 50). Scores and triggers are price rules — information, not investment advice.</div>' +
+            'The rotation graph is an open approximation of relative rotation (RS-Ratio / RS-Momentum vs Nifty 50). Turns, their causes and how long moves last come from the price history. Scores, triggers and movements are price rules — information, not investment advice. ' +
+            '<span class="sx-keepnote"></span></div>' +
             '</div>';
         el.querySelector('.sx-refresh').onclick = function () { refresh(false); };
         el.querySelector('.sx-outlook').onclick = outlook;
@@ -260,9 +301,23 @@ var ISX = (function () {
         Array.prototype.forEach.call(el.querySelectorAll('.sx-show [data-s]'), function (b) { b.onclick = function () { S.show = b.getAttribute('data-s'); save(); paintAll(); }; });
         var tl = el.querySelector('.sx-tail'); tl.value = String(S.tail); tl.onchange = function () { S.tail = +tl.value; save(); compute(); paintAll(); };
         C.wireLinks(el);
+        var mi = ISXM.init({ el: function () { return el; }, S: S, save: save, res: function () { return RES; }, cal: function () { return CAL; }, drv: function () { return DRV; },
+            rows: rows, select: select, busy: function () { return busy; }, lastAt: function () { return lastAt; }, paintTable: function () { if (el) paintTable(); }, paintDetail: function () { if (el) paintDetail(); },
+            aiCard: aiCard, running: running, ticking: ticking });
+        ISXM.wireCard(el.querySelector('.sx-mv-card'));
         compute(); paintAll();
-        refresh(false);
+        // the copy kept in DuckDB first (prices, the last AI outlook), then only what is missing is read
+        Promise.all([loadPx().then(null, function () { return 0; }), mi.then(null, function () { /* none */ })]).then(function (r) {
+            if (r[0]) { compute(); paintAll(); }
+            paintKeepNote();
+            showSavedOutlook();
+            refresh(false);
+        });
         start();
+    }
+    function paintKeepNote() {
+        var n = el && el.querySelector('.sx-keepnote');
+        if (n) n.textContent = pxMode === 'duck' ? 'Prices, turns, daily snapshots, AI answers and news are kept on this PC (encrypted DuckDB) and shown at once when the page opens.' : 'Kept in this page\'s storage — inside the WMS app they are kept in DuckDB on this PC.';
     }
     function visible() { return el && !el.hidden && document.visibilityState !== 'hidden' && el.offsetParent !== null; }
     function start() {
@@ -284,7 +339,7 @@ var ISX = (function () {
         }, 300000);
     }
 
-    function paintAll() { if (!el) return; paintStatus(); paintSeg(); paintHero(); paintRrg(); paintSetups(); paintTable(); paintDetail(); paintBell(); }
+    function paintAll() { if (!el) return; paintStatus(); paintSeg(); paintHero(); ISXM.paintSince(); paintRrg(); paintSetups(); ISXM.paintMap(); paintTable(); paintDetail(); paintBell(); }
     function paintSeg() {
         Array.prototype.forEach.call(el.querySelectorAll('.sx-rrgm [data-m]'), function (b) { b.classList.toggle('on', b.getAttribute('data-m') === S.rrg); });
         Array.prototype.forEach.call(el.querySelectorAll('.sx-show [data-s]'), function (b) { b.classList.toggle('on', b.getAttribute('data-s') === S.show); });
@@ -477,7 +532,7 @@ var ISX = (function () {
             return '<tr data-k="' + k + '" class="' + (k === S.sel ? 'sel' : '') + '">' +
                 '<td class="l"><b>' + esc(r.sec.n) + '</b>' + (r.src === 'basket' ? ' <span class="sx-tag" title="Equal-weight basket of ' + r.nMem + ' leading stocks">basket</span>' : '') + (r.sec.g === 'custom' ? ' <span class="sx-tag mine">mine</span>' : '') + '</td>' +
                 '<td><span class="sx-sc"><i style="width:' + (A.score || 0) + '%;background:' + SCOL[A.outlook.k] + '"></i></span><b>' + (A.score == null ? '—' : A.score) + '</b> ' + ochip(A.outlook) + '</td>' +
-                '<td>' + (A.rot ? qchip(A.rot.q, true) : '—') + '</td><td>' + stchip(A.stage) + '</td>' +
+                '<td>' + (A.rot ? qchip(A.rot.q, true) : '—') + '</td><td>' + stchip(A.stage) + '</td><td>' + ISXM.moveCell(r) + '</td>' +
                 ['chg1d', 'r1w', 'r1m', 'r3m', 'r6m', 'r1y'].map(function (c) { return '<td class="n" style="' + heat(m[c], maxOf[c]) + '">' + pcs(m[c]) + '</td>'; }).join('') +
                 '<td class="n ' + cls(m.rs3m) + '">' + pcs(m.rs3m) + '</td>' +
                 '<td>' + (A.br ? '<span class="sx-br" title="' + A.br.a50 + ' of ' + A.br.n + ' stocks above their 50-day average"><i style="width:' + A.br.above50.toFixed(0) + '%"></i></span> ' + A.br.above50.toFixed(0) + '%' : '<span class="muted">—</span>') + '</td>' +
@@ -489,11 +544,13 @@ var ISX = (function () {
         Array.prototype.forEach.call(box.querySelectorAll('tbody tr'), function (tr) { tr.onclick = function () { select(tr.getAttribute('data-k')); }; });
     }
     function exportExcel() {
-        var cols = ['Sector', 'Type', 'Source', 'Level', 'Growth score', 'Outlook', 'Rotation', 'Trend', '1D %', '1W %', '1M %', '3M %', '6M %', '1Y %', 'vs Nifty 1M %', 'vs Nifty 3M %', 'RSI', 'Above 200-day', 'Breadth % above 50-day', 'Buy signals now', 'Close to a signal', 'As of'];
+        var cols = ['Sector', 'Type', 'Source', 'Level', 'Growth score', 'Outlook', 'Rotation', 'Trend', 'Movement', 'Move since', 'Move sessions', 'Move %', 'Turn level', '1D %', '1W %', '1M %', '3M %', '6M %', '1Y %', 'vs Nifty 1M %', 'vs Nifty 3M %', 'RSI', 'Above 200-day', 'Breadth % above 50-day', 'Buy signals now', 'Close to a signal', 'As of'];
         var p = function (v) { return v == null ? '' : (v * 100).toFixed(2); };
         var data = sorted().filter(function (r) { return r.A; }).map(function (r) {
             var A = r.A, m = A.m;
-            return [r.sec.n, r.sec.g, r.src === 'basket' ? 'basket of ' + r.nMem : r.sym, m.price.toFixed(2), A.score, A.outlook.n, A.rot ? A.rot.q : '', A.stage ? A.stage.n : '', p(m.chg1d), p(m.r1w), p(m.r1m), p(m.r3m), p(m.r6m), p(m.r1y), p(m.rs1m), p(m.rs3m), m.rsi != null ? m.rsi.toFixed(0) : '', m.above200 ? 'yes' : 'no', A.br ? A.br.above50.toFixed(0) : '',
+            var cur = ISXM.turnNow(r);
+            return [r.sec.n, r.sec.g, r.src === 'basket' ? 'basket of ' + r.nMem : r.sym, m.price.toFixed(2), A.score, A.outlook.n, A.rot ? A.rot.q : '', A.stage ? A.stage.n : '',
+                cur ? (cur.dir > 0 ? 'up' : 'down') : '', cur ? X.dayStr(CAL.days[cur.i0]) : '', cur ? cur.len : '', cur ? p(cur.ret) : '', cur ? cur.turnLevel.toFixed(2) : '', p(m.chg1d), p(m.r1w), p(m.r1m), p(m.r3m), p(m.r6m), p(m.r1y), p(m.rs1m), p(m.rs3m), m.rsi != null ? m.rsi.toFixed(0) : '', m.above200 ? 'yes' : 'no', A.br ? A.br.above50.toFixed(0) : '',
                 A.triggers.filter(function (t) { return t.status === 'met'; }).map(function (t) { return t.title; }).join('; '), A.triggers.filter(function (t) { return t.status === 'near'; }).map(function (t) { return t.title; }).join('; '), asOf()];
         });
         if (!data.length) { C.toast('No sector data yet', 'err'); return; }
@@ -504,7 +561,7 @@ var ISX = (function () {
     function select(k) {
         if (!secOf(k)) return;
         S.sel = k; save();
-        paintRrg(); paintTable(); paintDetail();
+        paintRrg(); ISXM.paintMap(); paintTable(); paintDetail();
         var d = el.querySelector('.sx-detail'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     function paintDetail() {
@@ -521,6 +578,7 @@ var ISX = (function () {
             '<div class="sx-dact"><button class="btn btn-primary sm sx-al"><i class="fas fa-bell"></i> Alerts</button><button class="btn sm sx-ai"><i class="fas fa-wand-magic-sparkles"></i> AI brief</button>' +
             '<button class="btn sm sx-watch" title="An agent that collects this sector\'s news on a schedule"><i class="fas fa-satellite-dish"></i> Watch with an agent</button><button class="btn sm sx-web"><i class="fas fa-magnifying-glass"></i> Search the web</button>' +
             '<button class="btn sm sx-keep" title="Keep this analysis in a knowledge base"><i class="fas fa-book-bookmark"></i> Keep</button>' + (sec.g === 'custom' ? '<button class="btn sm btn-danger sx-del"><i class="fas fa-trash"></i></button>' : '') + '</div></div>' +
+            ISXM.detailHtml(r) +
             '<div class="sx-d2"><div>' +
             '<div class="sx-sub"><b>Price</b><span class="muted"> with the 50 and 200-day averages</span><span class="sp"></span><div class="sd-r sx-rng">' + [[63, '3M'], [126, '6M'], [250, '1Y'], [500, '2Y']].map(function (x) { return '<button data-r="' + x[0] + '" class="' + (chartRange === x[0] ? 'on' : '') + '">' + x[1] + '</button>'; }).join('') + '</div></div>' +
             '<div class="sx-chart sx-c1"></div>' +
@@ -537,7 +595,7 @@ var ISX = (function () {
             '<div><div class="sx-sub"><b>Leaders and laggards</b><span class="muted"> — its stocks against the sector over 3 months</span></div>' + leadersHtml(A) + '</div>' +
             '<div><div class="sx-sub"><b>Evidence</b><span class="muted"> — how often a score like today\'s beat Nifty over the next month (last 2 years)</span></div><div class="sx-ev"><div class="muted"><i class="fas fa-circle-notch fa-spin"></i> checking…</div></div></div></div>' +
             '<div class="sx-brief"></div>' +
-            '<div class="sx-sub"><b>News</b><span class="muted"> — past week</span><span class="sp"></span><a href="#" class="sx-nkeep"><i class="fas fa-book-bookmark"></i> Keep the news</a></div><div class="sx-news"></div>';
+            '<div class="sx-sub"><b>News</b><span class="muted"> — past week</span><span class="muted sx-nat"></span><span class="sp"></span><a href="#" class="sx-nkeep"><i class="fas fa-book-bookmark"></i> Keep the news</a></div><div class="sx-news"></div>';
         Array.prototype.forEach.call(box.querySelectorAll('.sx-rng [data-r]'), function (b) { b.onclick = function () { chartRange = +b.getAttribute('data-r'); paintDetail(); }; });
         box.querySelector('.sx-al').onclick = function () { alertDialog(sec.k); };
         box.querySelector('.sx-ai').onclick = function () { sectorBrief(sec.k); };
@@ -558,6 +616,7 @@ var ISX = (function () {
         };
         drawPrice(box.querySelector('.sx-c1'), r);
         drawRs(box.querySelector('.sx-c2'), r);
+        ISXM.wireDetail(box, r);
         paintEvidence(sec.k);
         paintBrief(sec.k);
         loadNews(sec.k);
@@ -681,27 +740,45 @@ var ISX = (function () {
         var sec = secOf(k), box = el && el.querySelector('.sx-news');
         if (!box || !sec) return;
         var c = NEWS[k];
-        if (c && Date.now() - c.at < 600000) { render(c.items); return; }
-        box.innerHTML = '<div class="skel"><i></i><i></i></div>';
-        var src = window.ISS && ISS.sourceByKey('news');
-        if (!src) { box.innerHTML = '<div class="muted">News is not available on this page.</div>'; return; }
-        src.run(E.parseQuery(sec.q), { region: 'IN', time: 'w' }).then(function (items) {
-            var merged = E.sortItems(E.merge([{ source: 'Google News', items: items }], E.parseQuery('')), 'new').slice(0, 18);
-            NEWS[k] = { at: Date.now(), items: merged };
-            if (S.sel === k) render(merged);
-        }, function (e) { if (S.sel === k) box.innerHTML = '<div class="ai-err"><i class="fas fa-triangle-exclamation"></i> ' + esc(e.message) + '</div>'; });
-        function render(items) {
-            var b = el.querySelector('.sx-news'); if (!b) return;
+        if (c && Date.now() - c.at < 600000) { render(c.items, c.at); return; }
+        if (c) render(c.items, c.at); else box.innerHTML = '<div class="skel"><i></i><i></i></div>';
+        // the copy kept on this PC first (shown at once), then Google News when it is older than 30 minutes
+        (c ? Promise.resolve(null) : ISXM.NEWS.get('week|' + k)).then(function (kept) {
+            if (kept && kept.items) { NEWS[k] = { at: kept.at, items: kept.items }; if (S.sel === k) render(kept.items, kept.at); if (Date.now() - kept.at < 1800000) return; }
+            var src = window.ISS && ISS.sourceByKey('news');
+            if (!src) { if (!NEWS[k]) box.innerHTML = '<div class="muted">News is not available on this page.</div>'; return; }
+            src.run(E.parseQuery(sec.q), { region: 'IN', time: 'w' }).then(function (items) {
+                var merged = E.sortItems(E.merge([{ source: 'Google News', items: items }], E.parseQuery('')), 'new').slice(0, 18)
+                    .map(function (n) { return { url: n.url, title: n.title, snippet: String(n.snippet || '').slice(0, 300), domain: n.domain, time: n.time, date: n.date, meta: { publisher: n.meta && n.meta.publisher } }; });
+                NEWS[k] = { at: Date.now(), items: merged };
+                ISXM.NEWS.put({ k: 'week|' + k, sec: k, items: merged, at: NEWS[k].at });
+                if (S.sel === k) render(merged, NEWS[k].at);
+            }, function (e) { if (S.sel === k && !NEWS[k]) el.querySelector('.sx-news').innerHTML = '<div class="ai-err"><i class="fas fa-triangle-exclamation"></i> ' + esc(e.message) + '</div>'; });
+        });
+        function render(items, at) {
+            var b = el.querySelector('.sx-news'), na = el.querySelector('.sx-nat'); if (!b) return;
+            if (na) na.textContent = at ? 'read ' + new Date(at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
             b.innerHTML = items.length ? '<div class="nl sx-nl">' + items.map(function (n) {
                 return '<div class="nw">' + C.favicon(n.domain) + '<div class="nw-m"><a href="#" class="nw-t" data-href="' + esc(n.url) + '">' + esc(n.title) + '</a><div class="nw-s">' + esc((n.meta && n.meta.publisher) || n.domain) + (n.time ? ' · ' + esc(E.relTime(n.time)) : '') + '</div></div></div>';
             }).join('') + '</div>' : '<div class="muted">No news this week.</div>';
         }
     }
-    function paintBrief(k) { var box = el && el.querySelector('.sx-brief'), b = BRIEF[k]; if (!box) return; box.innerHTML = b ? b.html : ''; if (b && b.wire) b.wire(box); }
-    function aiCard(title, d, mdName) {
-        var mdText = '# ' + title + ' — ' + new Date().toLocaleString() + '\n\n' + d.text + '\n\n## Sources\n' + (d.sources || []).map(function (s, k) { return (k + 1) + '. [' + (s.title || s.url).replace(/[[\]]/g, '') + '](' + s.url + ')'; }).join('\n');
+    var BRIEF_ASKED = {};
+    function briefCard(k, row) { var card = aiCard(row.title, row.d, 'sector-' + k, row.at); return { html: card.html, wire: function (b) { card.wire(b, function () { BRIEF[k] = { html: '' }; }); } }; }
+    function paintBrief(k) {
+        var box = el && el.querySelector('.sx-brief'), b = BRIEF[k]; if (!box) return;
+        box.innerHTML = b ? b.html : ''; if (b && b.wire) b.wire(box);
+        // the last brief kept on this PC
+        if (!b && !BRIEF_ASKED[k]) {
+            BRIEF_ASKED[k] = true;
+            ISXM.AI.list({ kind: 'brief', sec: k }).then(function (rows) { if (rows[0] && !BRIEF[k]) { BRIEF[k] = briefCard(k, rows[0]); if (S.sel === k) paintBrief(k); } }, function () { /* none */ });
+        }
+    }
+    function aiCard(title, d, mdName, at) {
+        var when = at ? new Date(at) : new Date(), today = when.toDateString() === new Date().toDateString();
+        var mdText = '# ' + title + ' — ' + when.toLocaleString() + '\n\n' + d.text + '\n\n## Sources\n' + (d.sources || []).map(function (s, k) { return (k + 1) + '. [' + (s.title || s.url).replace(/[[\]]/g, '') + '](' + s.url + ')'; }).join('\n');
         return {
-            html: '<div class="ai-card brief"><div class="ai-h"><i class="fas fa-wand-magic-sparkles"></i> <b>' + esc(title) + '</b><span class="sp"></span><small class="muted">' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</small> <a href="#" class="x" title="Close">✕</a></div><div class="ai-md md">' + E.md(d.text) + '</div>' +
+            html: '<div class="ai-card brief"><div class="ai-h"><i class="fas fa-wand-magic-sparkles"></i> <b>' + esc(title) + '</b><span class="sp"></span><small class="muted">' + (at ? '<i class="fas fa-database" title="Kept on this PC"></i> ' : '') + (today ? '' : when.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ') + when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</small> <a href="#" class="x" title="Close">✕</a></div><div class="ai-md md">' + E.md(d.text) + '</div>' +
                 ISK.citesHtml({}, d.sources || []) + '<div class="ai-meta"><span>' + (d.searches || 0) + ' searches</span><span>' + esc(d.model || '') + '</span>' + (d.cost != null ? '<span>$' + Number(d.cost).toFixed(3) + '</span>' : '') +
                 '<span class="sp"></span><a href="#" class="cp"><i class="fas fa-copy"></i> Copy</a><a href="#" class="sv"><i class="fas fa-file-arrow-down"></i> Save</a><a href="#" class="kb"><i class="fas fa-book-bookmark"></i> Keep</a></div></div>',
             wire: function (box, onClose) {
@@ -738,7 +815,8 @@ var ISX = (function () {
                     { n: 'S1', title: 'Sector scoreboard — computed today from NSE daily closes', url: 'https://finance.yahoo.com', text: list.map(function (r) { return X.sectorLine(r.sec, r.A); }).join('\n') },
                     { n: 'S2', title: 'Buy triggers met or close, with levels', url: 'https://finance.yahoo.com', text: trig.join('\n') || 'none' },
                     { n: 'S3', title: 'Macro drivers', url: 'https://finance.yahoo.com', text: driversText() || 'not available' },
-                    { n: 'S4', title: 'Market backdrop', url: 'https://finance.yahoo.com', text: backdropText() }
+                    { n: 'S4', title: 'Market backdrop', url: 'https://finance.yahoo.com', text: backdropText() },
+                    { n: 'S5', title: 'Movements — when each sector turned, what turned it, how long moves like it lasted', url: 'https://finance.yahoo.com', text: ISXM.movementText(list) || 'not available' }
                 ],
                 query: 'Write a sector rotation outlook for Indian equities for the next 1–3 months (' + new Date().toDateString() + ').\n' +
                     '1. **Where the money is moving** — a table: sector, growth score, rotation quadrant, 3-month return vs Nifty, the main driver (with a source).\n' +
@@ -746,13 +824,43 @@ var ISX = (function () {
                     '3. **What has to happen** for the laggards to turn into opportunities — the trigger levels from [S2] and the business catalysts from the news.\n' +
                     '4. **Sectors to avoid or take profits in**, and why.\n' +
                     '5. **Events that can move sectors** in the coming weeks (RBI policy, results season, Budget, monthly auto sales, US Fed, crude, rupee).\n' +
-                    'Take every number from [S1]–[S4]; do not invent prices. Cite the news. This is information, not investment advice.'
+                    '6. **Recent turns** — the sectors that turned up or down lately [S5], what caused it and how long such moves usually last.\n' +
+                    'Take every number from [S1]–[S5]; do not invent prices. Cite the news. This is information, not investment advice.'
             });
         }).then(function (d) {
             clearInterval(tm);
-            var card = aiCard('Sector outlook', d, 'sector-outlook');
-            box.innerHTML = card.html; card.wire(box);
+            var row = { k: 'outlook|' + Date.now(), kind: 'outlook', sec: '', title: 'Sector outlook', d: d, at: Date.now() };
+            OUTLOOKS.unshift(row); S.olHide = false; save();
+            ISXM.AI.save(row);
+            paintOutlook(box, 0);
         }).catch(function (e) { clearInterval(tm); box.innerHTML = '<div class="ai-err"><i class="fas fa-triangle-exclamation"></i> ' + esc(e.message) + ' <a href="#" class="x">close</a></div>'; box.querySelector('.x').onclick = function (ev) { ev.preventDefault(); box.innerHTML = ''; }; });
+    }
+    /** The AI outlooks kept on this PC: the latest one shown when the page opens, earlier ones in the list. */
+    function showSavedOutlook() {
+        return ISXM.AI.list({ kind: 'outlook' }).then(function (rows) {
+            var box = el && el.querySelector('.sx-aibox');
+            OUTLOOKS = rows;
+            if (!box || box.querySelector('.ai-run')) return;
+            paintOutlook(box, S.olHide ? -1 : 0);
+        }, function () { /* none kept */ });
+    }
+    function paintOutlook(box, open) {
+        if (!OUTLOOKS.length) { box.innerHTML = ''; return; }
+        var at = Math.max(0, open), o = OUTLOOKS[at];
+        var when = function (t) { return new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+        box.innerHTML = '<div class="sx-savedbar"><i class="fas fa-wand-magic-sparkles"></i><b>AI sector outlook</b><span class="muted">kept on this PC</span>' +
+            '<select class="sx-ol" title="Outlooks made earlier">' + OUTLOOKS.map(function (x, i) { return '<option value="' + i + '"' + (i === at ? ' selected' : '') + '>' + esc(when(x.at)) + (i === 0 ? ' · latest' : '') + '</option>'; }).join('') + '</select>' +
+            (open < 0 ? '<button class="btn sm sx-olshow"><i class="fas fa-eye"></i> Show</button>' : '<button class="btn sm sx-olhide"><i class="fas fa-eye-slash"></i> Hide</button>') +
+            '<span class="sp"></span><span class="muted">' + esc(E.relTime(new Date(o.at).toISOString())) + '</span></div>' + (open >= 0 ? '<div class="sx-olcard"></div>' : '');
+        var sel = box.querySelector('.sx-ol');
+        sel.onchange = function () { S.olHide = false; save(); paintOutlook(box, +sel.value); };
+        var sh = box.querySelector('.sx-olshow'), hi = box.querySelector('.sx-olhide');
+        if (sh) sh.onclick = function () { S.olHide = false; save(); paintOutlook(box, +sel.value); };
+        if (hi) hi.onclick = function () { S.olHide = true; save(); paintOutlook(box, -1); };
+        if (open >= 0) {
+            var cb = box.querySelector('.sx-olcard'), card = aiCard(o.title || 'Sector outlook', o.d, 'sector-outlook', o.at);
+            cb.innerHTML = card.html; card.wire(cb, function () { S.olHide = true; save(); paintOutlook(box, -1); });
+        }
     }
     function sectorBrief(k) {
         var r = RES[k], sec = secOf(k);
@@ -764,18 +872,21 @@ var ISX = (function () {
         var s1 = X.sectorLine(sec, A) + '\nWhy the score: ' + Object.keys(A.factors).map(function (f) { return X.FACTOR_NAMES[f] + ' ' + A.factors[f].v.toFixed(0) + ' — ' + A.factors[f].why; }).join('; ') +
             '\nTriggers: ' + A.triggers.map(function (t) { return t.title + ' [' + X.STATUS[t.status] + ']: ' + t.text; }).join(' | ');
         var s2 = X.leaders(A).map(function (x) { return x.n + ' (' + x.s + '): ' + X.num(x.price) + ', 1M ' + X.pc(x.r1m) + ', 3M ' + X.pc(x.r3m) + ', vs sector 3M ' + X.pc(x.vsSector); }).join('\n');
+        var s4 = ISXM.movementText([r]);
         var s3 = (sec.drivers || []).map(function (d) { var c = DRV[d.s]; if (!c || !r.c) return null; var v = X.driverView(d, r.c, c), meta = X.DRIVERS.filter(function (x) { return x.s === d.s; })[0] || { n: d.s }; return meta.n + ': 1M ' + X.pc(v.r1m) + ' (' + d.why + ')' + (v.corr != null ? ', correlation ' + v.corr.toFixed(2) : ''); }).filter(Boolean).join('\n');
         C.aiStatus().then(function (st) {
             if (!st.ok) throw new Error(st.why);
             return C.ask({
                 web: true, maxUses: 6, purpose: 'sector_brief', country: 'IN',
-                context: [{ n: 'S1', title: sec.n + ' sector — price analysis today', url: 'https://finance.yahoo.com', text: s1 }, { n: 'S2', title: sec.n + ' — its stocks', url: 'https://finance.yahoo.com', text: s2 || 'not available' }, { n: 'S3', title: 'Drivers', url: 'https://finance.yahoo.com', text: s3 || 'none' }],
-                query: 'Brief on the ' + sec.n + ' sector of the Indian stock market (' + new Date().toDateString() + '):\n1. **What the prices say** — the trend, rotation and score from [S1].\n2. **Why it is moving** — the latest news, with sources.\n3. **What has to happen for a buying opportunity** — the trigger levels in [S1] plus the business catalysts ahead (results, policy, prices).\n4. **Risks**.\n5. **Stocks leading and lagging** from [S2].\nUnder 350 words. Use the numbers from [S1]–[S3]. This is information, not investment advice.'
+                context: [{ n: 'S1', title: sec.n + ' sector — price analysis today', url: 'https://finance.yahoo.com', text: s1 }, { n: 'S2', title: sec.n + ' — its stocks', url: 'https://finance.yahoo.com', text: s2 || 'not available' }, { n: 'S3', title: 'Drivers', url: 'https://finance.yahoo.com', text: s3 || 'none' },
+                    { n: 'S4', title: sec.n + ' — the move under way', url: 'https://finance.yahoo.com', text: s4 || 'no clear move' }],
+                query: 'Brief on the ' + sec.n + ' sector of the Indian stock market (' + new Date().toDateString() + '):\n1. **What the prices say** — the trend, rotation and score from [S1], the move under way and how long such moves last from [S4].\n2. **Why it is moving** — the latest news, with sources.\n3. **What has to happen for a buying opportunity** — the trigger levels in [S1] plus the business catalysts ahead (results, policy, prices).\n4. **Risks**.\n5. **Stocks leading and lagging** from [S2].\nUnder 350 words. Use the numbers from [S1]–[S4]. This is information, not investment advice.'
             });
         }).then(function (d) {
             clearInterval(tm);
-            var card = aiCard(sec.n + ' sector brief', d, 'sector-' + sec.k);
-            BRIEF[k] = { html: card.html, wire: function (b) { card.wire(b, function () { delete BRIEF[k]; }); } };
+            var row = { k: 'brief|' + k + '|' + Date.now(), kind: 'brief', sec: k, title: sec.n + ' sector brief', d: d, at: Date.now() };
+            ISXM.AI.save(row);
+            BRIEF[k] = briefCard(k, row);
             if (S.sel === k) paintBrief(k);
         }).catch(function (e) { clearInterval(tm); BRIEF[k] = { html: '<div class="ai-err"><i class="fas fa-triangle-exclamation"></i> ' + esc(e.message) + '</div>' }; if (S.sel === k) paintBrief(k); });
     }
@@ -791,7 +902,7 @@ var ISX = (function () {
     }
 
     // ─────────────── alerts ───────────────
-    function aKey(a) { return [a.sec, a.type, a.trig || '', a.quadrant || ''].join('|'); }
+    function aKey(a) { return [a.sec, a.type, a.trig || '', a.quadrant || '', a.mode || '', a.sens || ''].join('|'); }
     function hasAlert(sec, type, trig) { return S.alerts.some(function (a) { return a.sec === sec && a.type === type && (a.trig || '') === (trig || ''); }); }
     function arm(a) { var r = RES[a.sec]; if (r && r.A) { var ev = X.alertEval(a, r.A, ist().day); return { a: ev.alert, now: ev.on }; } return { a: a, now: null }; }
     function toggleTriggerAlert(k, trig) {
@@ -810,7 +921,8 @@ var ISX = (function () {
         var sec = secOf(k), r = RES[k], A = r && r.A;
         if (!A) return;
         var mine = S.alerts.filter(function (a) { return a.sec === k; }), get = function (type, extra) { return mine.filter(function (a) { return a.type === type && (!extra || a.trig === extra || a.quadrant === extra); })[0]; };
-        var q = get('quadrant'), su = get('scoreUp'), sd = get('scoreDown'), mu = get('moveUp'), md = get('moveDown'), ab = get('above'), be = get('below'), rs = get('rsTurn');
+        var q = get('quadrant'), su = get('scoreUp'), sd = get('scoreDown'), mu = get('moveUp'), md = get('moveDown'), ab = get('above'), be = get('below'), rs = get('rsTurn'), tu = get('turnUp'), td = get('turnDown');
+        var mo = ISXM.mode(), mk = mo.mode + ':' + mo.sens, curMv = ISXM.turnNow(r, mk);
         var chk = function (on) { return on ? ' checked' : ''; };
         var html = '<div class="sx-ad">' +
             '<p class="muted">You are told once each time the condition becomes true — here (a message and a Windows notification) and, if you tick it below, in Teams / e-mail. Checked after every price update while this page is open.</p>' +
@@ -820,6 +932,10 @@ var ISX = (function () {
             '<label class="sx-alr"><input type="checkbox" class="a-su"' + chk(su) + '> When the growth score rises to <input type="number" class="a-suv" min="1" max="100" value="' + (su ? su.v : 70) + '"> <small class="muted">now ' + A.score + '</small></label>' +
             '<label class="sx-alr"><input type="checkbox" class="a-sd"' + chk(sd) + '> When the growth score falls to <input type="number" class="a-sdv" min="1" max="100" value="' + (sd ? sd.v : 40) + '"></label>' +
             '<label class="sx-alr"><input type="checkbox" class="a-rs"' + chk(rs) + '> When it starts beating Nifty over 1 month <small class="muted">now ' + pcs(A.m.rs1m) + '</small></label>' +
+            '<h4>Movement</h4>' +
+            '<label class="sx-alr"><input type="checkbox" class="a-tu"' + chk(tu) + '> When the movement turns <b>up</b> <small class="muted">now ' + (curMv ? (curMv.dir > 0 ? '▲ up' : '▼ down') + '-move since ' + esc(dateOf(CAL.days[curMv.i0])) : 'no clear move') + '</small></label>' +
+            '<label class="sx-alr"><input type="checkbox" class="a-td"' + chk(td) + '> When the movement turns <b>down</b></label>' +
+            '<div class="muted sx-sm">On the ' + (mo.mode === 'rel' ? 'line against Nifty' : 'price') + ' with ' + esc(X.SENS_NAMES[mo.sens].toLowerCase()) + ' swings — the setting of the movement map; change it there first for another.</div>' +
             '<h4>Price</h4>' +
             '<label class="sx-alr"><input type="checkbox" class="a-mu"' + chk(mu) + '> When it rises <input type="number" class="a-muv" step="0.5" min="0.5" value="' + (mu ? mu.v : 2) + '">% or more in a day</label>' +
             '<label class="sx-alr"><input type="checkbox" class="a-md"' + chk(md) + '> When it falls <input type="number" class="a-mdv" step="0.5" min="0.5" value="' + (md ? md.v : 2) + '">% or more in a day</label>' +
@@ -847,6 +963,8 @@ var ISX = (function () {
                     if (m.querySelector('.a-su').checked && isFinite(val('.a-suv'))) add({ type: 'scoreUp', v: val('.a-suv') });
                     if (m.querySelector('.a-sd').checked && isFinite(val('.a-sdv'))) add({ type: 'scoreDown', v: val('.a-sdv') });
                     if (m.querySelector('.a-rs').checked) add({ type: 'rsTurn' });
+                    if (m.querySelector('.a-tu').checked) add({ type: 'turnUp', mode: tu ? tu.mode : mo.mode, sens: tu ? tu.sens : mo.sens });
+                    if (m.querySelector('.a-td').checked) add({ type: 'turnDown', mode: td ? td.mode : mo.mode, sens: td ? td.sens : mo.sens });
                     if (m.querySelector('.a-mu').checked && val('.a-muv') > 0) add({ type: 'moveUp', v: val('.a-muv') });
                     if (m.querySelector('.a-md').checked && val('.a-mdv') > 0) add({ type: 'moveDown', v: val('.a-mdv') });
                     if (m.querySelector('.a-ab').checked && val('.a-abv') > 0) add({ type: 'above', v: val('.a-abv') });
@@ -871,6 +989,7 @@ var ISX = (function () {
             case 'moveUp': case 'moveDown': return X.pc(m.chg1d, 2) + ' today, at ' + X.num(m.price) + '.';
             case 'above': case 'below': return 'now ' + X.num(m.price) + '.';
             case 'rsTurn': return 'ahead of Nifty by ' + X.pc(m.rs1m) + ' over the last month.';
+            case 'turnUp': case 'turnDown': return ISXM.alertDetail(a, RES[a.sec]);
         }
         return '';
     }
@@ -942,6 +1061,6 @@ var ISX = (function () {
 
     return {
         mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground,
-        state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY }; }
+        state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY, pxMode: pxMode, OUTLOOKS: OUTLOOKS, BRIEF: BRIEF }; }
     };
 })();

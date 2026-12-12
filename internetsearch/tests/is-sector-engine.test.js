@@ -151,8 +151,102 @@ check('alert: trigger alert reads the trigger status', X.alertCond({ type: 'trig
 check('alert: missing data → null, nothing changes', X.alertEval({ type: 'rsTurn' }, { m: { rs1m: null } }, 1).on === null);
 check('alertLabel: in words', X.alertLabel({ type: 'moveDown', v: 3 }) === 'Down ≥ 3% in a day' && X.alertLabel({ type: 'quadrant', quadrant: 'Improving' }) === 'Enters Improving');
 
+// movements — turning points
+check('turnThreshold: a calm series gets the floor', X.turnThreshold(path(300, (v) => v * 1.0001), 'normal') === 0.03);
+const vol = path(300, (v, i) => v * (1 + (i % 2 ? 0.012 : -0.011) + (i % 7 === 0 ? 0.004 : 0)));
+const tv = X.turnThreshold(vol, 'normal');
+check('turnThreshold: a volatile series gets a bigger one, broad > normal > fine', tv > 0.05 && X.turnThreshold(vol, 'broad') > tv && X.turnThreshold(vol, 'fine') < tv, tv);
+check('turnThreshold: capped at 25 % and a number works as the multiplier', X.turnThreshold(vol, 50) === 0.25 && X.turnThreshold(vol, 1) < tv);
+const r23 = rng(23), noisy = path(300, (v) => v * (1 + r23() * 0.03)), tn = X.turnThreshold(noisy, 'normal'), spike = noisy.slice(); spike[299] = spike[298] * 1.25;
+check('turnThreshold: one huge day does not change it (robust spread)', Math.abs(X.turnThreshold(spike, 'normal') - tn) / tn < 0.03, [tn, X.turnThreshold(spike, 'normal')]);
+// 100 → 130 (i 20) → 105 (i 40) → 140 (i 70) → 135 (i 75): with a 10 % turn the last dip is not a turn
+const zz2 = [];
+for (let i = 0; i <= 75; i++) zz2.push(i <= 20 ? 100 + 1.5 * i : i <= 40 ? 130 - 1.25 * (i - 20) : i <= 70 ? 105 + (35 / 30) * (i - 40) : 140 - (i - 70));
+const sw = X.swings(zz2, 0.1);
+check('swings: pivots L, H, L at the real extremes', sw.pivots.map((p) => p.kind + p.i).join(' ') === 'L0 H20 L40', sw.pivots);
+check('swings: each turn is confirmed after it, once the move against it reaches the threshold', sw.pivots.every((p) => p.at > p.i) && zz2[sw.pivots[1].at] <= 130 * 0.9 && zz2[sw.pivots[1].at - 1] > 130 * 0.9, sw.pivots);
+check('swings: finished legs up then down with their size and length', sw.legs.length === 2 && sw.legs[0].dir === 1 && near(sw.legs[0].ret, 0.3) && sw.legs[1].dir === -1 && sw.legs[1].len === 20, sw.legs);
+check('swings: the move under way — up from i 40, extreme at i 70, a 5 % dip is not a turn', sw.cur.dir === 1 && sw.cur.i0 === 40 && sw.cur.ext === 70 && sw.cur.len === 35 && !sw.cur.done, sw.cur);
+check('swings: the turn level is 10 % under the high and its distance from today', near(sw.cur.turnLevel, 126) && near(sw.cur.turnDist, 126 / 135 - 1) && near(sw.cur.fromExt, 135 / 140 - 1), sw.cur);
+const rw = path(500, (v) => v * (1 + r2() * 0.03));
+const fullSw = X.swings(rw, 0.06);
+let noPeek = true;
+for (const k of [120, 200, 333, 410, 470]) {
+    const part = X.swings(rw.slice(0, k), 0.06), known = fullSw.pivots.filter((p) => p.at < k);
+    if (JSON.stringify(part.pivots) !== JSON.stringify(known)) noPeek = false;
+}
+check('swings: never look ahead — a turn known on day k is the same with or without the later days', noPeek && fullSw.pivots.length >= 6, fullSw.pivots.length);
+check('swings: a first partial leg runs into the first turn', X.swings([100, 102, 95, 90, 99, 110], 0.1).legs[0].partial === true && X.swings([100, 102, 95, 90, 99, 110], 0.1).legs[0].dir === 1);
+check('swings: no turn yet → no current move', X.swings([100, 101, 102, 101], 0.1).cur === null);
+const dA = X.dirAt(sw, zz2.length);
+check('dirAt: up, down, up by the legs', dA[0] === 0 && dA[10] === 1 && dA[30] === -1 && dA[60] === 1 && dA[75] === 1);
+// how long moves last
+const sv = X.survival([{ len: 5, done: true }, { len: 10, done: true }, { len: 10, done: true }, { len: 20, done: true }]);
+check('survival: Kaplan–Meier steps', X.survAt(sv, 4) === 1 && near(X.survAt(sv, 5), 0.75) && near(X.survAt(sv, 12), 0.25) && X.survAt(sv, 20) === 0);
+const svc = X.survival([{ len: 5, done: true }, { len: 8, done: false }, { len: 10, done: true }]);
+check('survival: a move still running counts as "at least"', near(X.survAt(svc, 5), 2 / 3) && near(X.survAt(svc, 9), 2 / 3) && X.survAt(svc, 10) === 0);
+const pool = [10, 15, 20, 25, 30, 35, 40, 45, 50].map((len, k) => ({ dir: 1, len: len, ret: 0.1 + k * 0.025, thr: 0.05, done: true }));
+const curL = { dir: 1, len: 20, v0: 100, v1: 110, vExt: 112, retExt: 0.12, thr: 0.05 };
+const life = X.trendLife(curL, pool.concat([{ dir: -1, len: 3, ret: -0.1, thr: 0.05, done: true }]), pool.slice(0, 3));
+check('trendLife: 6 of 9 earlier up-moves ran longer than 20 sessions', near(life.longer, 6 / 9) && life.n === 9, life);
+check('trendLife: chance of 10 more sessions given its age', near(life.p10, (4 / 9) / (6 / 9)), life.p10);
+check('trendLife: median remaining 15 sessions, typical length 30', life.med === 15 && life.medLen === 30, [life.med, life.medLen]);
+check('trendLife: target at the typical size (+20 %) and the share of it done', near(life.target, 120) && near(life.used, 0.6) && !life.reached, [life.target, life.used]);
+check('trendLife: its own past up-moves', life.ownN === 3 && life.ownMedLen === 15, life);
+check('trendLife: older than every past move → stretched', X.trendLife(Object.assign({}, curL, { len: 60 }), pool).stretched === true);
+check('trendLife: too few moves → says so', X.trendLife(curL, pool.slice(0, 3)).few === true);
+// health of the move under way
+const swS = X.swings(strong, X.turnThreshold(strong, 'normal'));
+const hS = X.legHealth(swS.cur, As, X.trendLife(swS.cur, swS.legs, swS.legs));
+check('legHealth: score 0–100, a verdict and signals in words', hS && hS.score >= 0 && hS.score <= 100 && hS.verdict && hS.signals.length >= 5 && hS.signals.every((x) => x.text.length > 10 && [-1, 0, 1].includes(x.s)), hS);
+const atHigh = { dir: 1, i0: 450, i1: N - 1, len: N - 1 - 450, thr: 0.05, ext: N - 1, fromExt: 0, turnLevel: strong[N - 1] * 0.95, retExt: 0.1 };
+const nearTurn = Object.assign({}, atHigh, { fromExt: -0.045, ext: N - 10 });
+const roomOf = (h) => h.signals.filter((x) => x.k === 'room')[0];
+check('legHealth: at the high → room is for, close to the turn level → against', roomOf(X.legHealth(atHigh, As)).s === 1 && roomOf(X.legHealth(nearTurn, As)).s === -1);
+check('legHealth: on the line against Nifty it skips the breadth signal', !X.legHealth(atHigh, Am, null, { c: strong.map((v, i) => v / bench[i]) }).signals.some((x) => x.k === 'breadth'));
+// why a turn happened
+const N2 = 360, rS = rng(5), rB = rng(9), rD = rng(3);
+const flatB = path(N2, (v) => v * (1 + rB() * 0.004));
+const own = path(N2, (v, i) => v * (1 + rS() * 0.004 + (i < 300 ? -0.002 : i <= 312 ? 0.012 : 0.001)));
+const leader = own.map((v, i) => v * (i > 300 ? 1 + (i - 300) * 0.01 : 1)), lag = own.map((v, i) => v * (i > 300 ? 1 - (i - 300) * 0.002 : 1));
+const drvUp = path(N2, (v, i) => v * (1 + rD() * 0.002 + (i > 300 && i <= 310 ? 0.01 : 0)));
+const pS = X.swings(own, 0.05).pivots.filter((p) => p.kind === 'L' && p.i >= 290 && p.i <= 305)[0];
+const cs = X.shiftCause({ days: days(N2), c: own, bench: flatB, members: [{ s: 'A', n: 'Alpha', c: leader }, { s: 'B', n: 'Beta', c: own }, { s: 'C', n: 'Gamma', c: lag }],
+    drivers: [{ s: 'BZ=F', n: 'Brent crude', rel: 1, why: 'test', c: drvUp }], peers: [{ k: 'x', n: 'Metal', pivots: [{ i: pS ? pS.i + 2 : 0, kind: 'L' }] }, { k: 'y', n: 'IT', pivots: [{ i: 10, kind: 'L' }] }] }, pS || { i: 300, kind: 'L', at: 302 });
+check('shiftCause: found the turn up near session 300', !!pS, X.swings(own, 0.05).pivots.slice(-4));
+check('shiftCause: a flat Nifty → sector-specific, ranked first among the kind reasons', cs.kind === 'sector' && cs.reasons.some((r) => r.k === 'sector') && /Sector-specific/.test(cs.headline), [cs.kind, cs.share, cs.headline]);
+check('shiftCause: the leading stock first, with how many joined', cs.members.list[0].n === 'Alpha' && cs.members.with >= 2 && cs.members.n === 3, cs.members);
+check('shiftCause: a driver that moved unusually and the right way is a reason', cs.drivers[0].fits === true && cs.reasons.some((r) => r.k === 'driver' && /Brent crude/.test(r.text)), cs.drivers);
+check('shiftCause: a peer turning within a week, not one long before', cs.peers.length === 1 && cs.peers[0] === 'Metal', cs.peers);
+check('shiftCause: events carry text and the biggest day', cs.events.every((e) => e.text && e.i >= 0) && cs.events.some((e) => e.k === 'bigday' || e.k === 'cross50' || e.k === 'rsline'), cs.events.map((e) => e.k));
+const mkt = flatB.map((v, i) => v * (i < 300 ? Math.pow(0.998, i) : Math.pow(0.998, 300) * Math.pow(1.012, Math.min(i, 312) - 300)));
+const mSec = mkt.map((v, i) => v * (1 + 0.002 * Math.sin(i)));
+const pM = X.swings(mSec, 0.05).pivots.filter((p) => p.kind === 'L' && p.i >= 290 && p.i <= 305)[0];
+const cm = X.shiftCause({ days: days(N2), c: mSec, bench: mkt, members: [] }, pM || { i: 300, kind: 'L', at: 303 });
+check('shiftCause: moving with Nifty → market-wide', cm.kind === 'market' && cm.beta > 0.8 && /Market-wide/.test(cm.headline), [cm.kind, cm.beta, cm.share]);
+const topC = path(300, (v, i) => i <= 290 ? v * (1.004 + 0.0005 * Math.sin(i)) : v * 0.985);
+const ct = X.shiftCause({ days: days(300), c: topC, bench: path(300, (v) => v * 1.0002), members: [] }, { i: 290, kind: 'H', at: 293 });
+check('shiftCause: a top at a 52-week high with an overbought RSI', ct.events.some((e) => e.k === 'hi52') && ct.events.some((e) => e.k === 'rsi' && /overbought/.test(e.text)), ct.events.map((e) => e.short));
+// market-wide turns
+const mt = X.marketTurns([{ k: 'a', pivots: [{ i: 100, kind: 'L' }] }, { k: 'b', pivots: [{ i: 101, kind: 'L' }, { i: 150, kind: 'H' }] }, { k: 'c', pivots: [{ i: 103, kind: 'L' }] }, { k: 'd', pivots: [{ i: 160, kind: 'L' }] }, { k: 'e', pivots: [] }], 200, 5, 0.35);
+check('marketTurns: 3 of 5 sectors turning up within a week is one market turn', mt.length === 1 && mt[0].kind === 'L' && mt[0].i === 101 && mt[0].n === 3 && near(mt[0].share, 0.6), mt);
+// score over time
+const ss = X.scoreSeries({ days: D, c: strong, bench: bench, members: [] }, N - 60, 5);
+check('scoreSeries: points every 5 sessions ending today, scores 0–100', ss.length >= 12 && ss[ss.length - 1].i === N - 1 && ss.every((p) => p.s >= 0 && p.s <= 100 && p.q), ss.length);
+// turn alerts
+const mvA = (dir) => ({ m: { price: 1 }, mvs: { 'abs:normal': { cur: { dir: dir } }, 'rel:fine': { cur: null } } });
+let ta = X.alertEval({ type: 'turnUp' }, mvA(-1), 1);
+check('alert: turn up — no fire while down', !ta.hit && ta.alert.prev === false);
+ta = X.alertEval(ta.alert, mvA(1), 2);
+check('alert: turn up fires when the movement flips up', ta.hit);
+check('alert: turn on the line against Nifty with no move yet → no data', X.alertCond({ type: 'turnDown', mode: 'rel', sens: 'fine' }, mvA(1)) === null);
+check('alertLabel: turn alerts in words', X.alertLabel({ type: 'turnDown', mode: 'rel', sens: 'broad' }) === 'Turns down against Nifty (broad swings)' && X.alertLabel({ type: 'turnUp' }) === 'Turns up');
+const ml = X.movementLine(X.SECTORS[0], sw, life, hS, days(76), 'abs');
+check('movementLine: direction, dates, turn level, history and health', /UP-move since \d{4}-\d\d-\d\d/.test(ml) && /turn level/.test(ml) && /median 30 sessions/.test(ml) && /health \d+\/100/.test(ml), ml);
+check('dShort: day in words', X.dShort(X.dayOf(Date.parse('2026-03-05T06:00:00Z'))) === '5 Mar 26');
+
 // the sector list
-const keys = X.SECTORS.map((s) => s.k), drv = X.DRIVERS.map((d) => d.s);
+const keys =X.SECTORS.map((s) => s.k), drv = X.DRIVERS.map((d) => d.s);
 check('sectors: unique keys', new Set(keys).size === keys.length);
 check('sectors: every basket has 4+ stocks with NSE symbols', X.SECTORS.every((s) => s.basket.length >= 4 && s.basket.every((m) => /\.NS$/.test(m.s) && m.n)), X.SECTORS.filter((s) => s.basket.some((m) => !/\.NS$/.test(m.s))).map((s) => s.k));
 check('sectors: drivers name known symbols with a rule', X.SECTORS.every((s) => s.drivers.every((d) => drv.indexOf(d.s) >= 0 && [1, 0, -1].indexOf(d.rel) >= 0 && d.why)));

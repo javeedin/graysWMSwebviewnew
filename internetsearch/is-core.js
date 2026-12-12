@@ -91,7 +91,13 @@ var ISC = (function () {
         w2_kb_chunks: ['kb_id', 'doc_id', 'seq', 'heading', 'text', 'words'],
         w2_kb_agents: ['agent_id', 'name', 'icon', 'color', 'role', 'kb_ids', 'web', 'fetch', 'domains', 'country', 'watch_q', 'watch_every', 'watch_kb', 'watch_last', 'watch_digest', 'created_at', 'updated_at', 'by_user'],
         w2_kb_chats: ['agent_id', 'msg_id', 'seq', 'role', 'text', 'sources_json', 'at'],
-        w2_kb_inbox: ['agent_id', 'norm', 'url', 'title', 'site', 'snippet', 'kind', 'published', 'found_at', 'seen']
+        w2_kb_inbox: ['agent_id', 'norm', 'url', 'title', 'site', 'snippet', 'kind', 'published', 'found_at', 'seen'],
+        // Sectors (is-sectors.js / is-sector-moves.js): prices, AI answers, news, turns and daily snapshots kept on this PC
+        w2_sx_px: ['sym', 'read_at', 'nm', 'bad', 'err', 'v'],
+        w2_sx_ai: ['k', 'kind', 'sec', 'trade_day', 'title', 'text', 'sources_json', 'meta_json', 'saved_at', 'by_user'],
+        w2_sx_news: ['k', 'sec', 'from_day', 'to_day', 'items_json', 'saved_at'],
+        w2_sx_turns: ['sec', 'mv_mode', 'mv_sens', 'pivot_day', 'pkind', 'lvl', 'confirmed_day', 'first_seen', 'cause_json', 'saved_at'],
+        w2_sx_snap: ['trade_day', 'sec', 'score', 'quad', 'stg', 'outlook', 'dir', 'age', 'price', 'rs3m', 'met', 'saved_at']
     };
     var LS_KEY = 'is.store.v1';
     var DB = {
