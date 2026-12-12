@@ -170,5 +170,106 @@ check('track: on the first day the plan is "On track", not ahead', tk0.pos.k ===
 check('inr: a rounding crumb below zero shows no minus', P.inr(-0.3) === '₹0' && P.inr(-0.6) === '−₹1');
 check('bandAt: between two months', near(P.bandAt({ p5: [0, 10] }, 0.25).p5, 2.5));
 
+
+// ── sector modes, added stocks ──
+const pk1 = P.pickStocks(cands, rk, { risk: 'balanced', mode: 'one', sectors: ['it', 'bank'] });
+check('pickStocks (one sector): only the first sector you chose, its recommended stocks (more than the usual 2–3), a note that it is all in one sector', pk1.picks.every((p) => p.k === 'it') && pk1.picks.length === 3 && pk1.notes.some((x) => /All in one sector/.test(x)), pk1.picks.map((p) => p.sym));
+const pkA = P.pickStocks(cands, rk, { risk: 'balanced', mode: 'all' });
+const secA = pkA.picks.map((p) => p.k);
+check('pickStocks (all sectors): one stock — the best — in every sector with a buy call; the note says which have none and where no stock passed', new Set(secA).size === secA.length && ['it', 'bank', 'pharma'].every((k) => secA.indexOf(k) >= 0) && secA.indexOf('metal') < 0 && secA.indexOf('auto') < 0 &&
+    pkA.picks.filter((p) => p.k === 'it')[0].sym === 'I1' && pkA.notes.some((x) => /best stock in each of 3 sectors.*1 sector has no buy call today.*Auto: no stock passed/.test(x)), [pkA.picks.map((p) => p.sym), pkA.notes]);
+const pkAd = P.pickStocks(cands, rk, { risk: 'balanced', mode: 'auto', maxStocks: 3, add: ['A1', 'M1', 'ZZ.NS', 'I1'], boost: { A1: 1 } });
+check('pickStocks: stocks you add come on top of the planner\'s (not counted in the most), boosters marked, a sell call noted, unknown ones noted, no duplicates',
+    pkAd.picks.length === 5 && pkAd.picks.filter((p) => p.sym === 'A1')[0].booster && pkAd.picks.filter((p) => p.sym === 'I1').length === 1 && pkAd.notes.some((x) => /M1 has a Reduce call/.test(x)) && pkAd.notes.some((x) => /ZZ \(added by you\)/.test(x)), [pkAd.picks.map((p) => p.sym), pkAd.notes]);
+const ss = P.sectorStocks(cands, 'bank', { risk: 'careful', exclude: ['B1'] });
+check('sectorStocks: the sector\'s stocks best first, with why one is not used', ss.map((x) => x.sym).join() === 'B1,B2,B3' && ss[0].why === 'left out by you' && /swings|confidence/.test(ss[1].why) && /Sell/.test(ss[2].why), ss);
+
+// ── your own mix ──
+const base = [0.3, 0.2, 0.25, 0.2];
+const ad = P.adjust(base, { 0: 0.4 }, 0.95);
+check('adjust: the share you set stays, the others share the rest in the planner\'s proportions', near(ad.w[0], 0.4) && near(ad.w[1] / ad.w[2], 0.2 / 0.25, 1e-5) && near(ad.w.reduce((s, v) => s + v, 0), 0.95, 1e-6) && near(ad.cash, 0.05, 1e-6), ad);
+const ad2 = P.adjust(base, { 0: 0.6, 1: 0.6 }, 0.9);
+check('adjust: shares that add up to more than the money in shares are scaled down, said in a note', near(ad2.w[0], 0.45) && near(ad2.w[1], 0.45) && ad2.w[2] === 0 && ad2.scaled && /scaled down/.test(ad2.notes[0]), ad2);
+const ad3 = P.adjust(base, { 0: 0.1, 1: 0.1, 2: 0.1, 3: 0.1 }, 0.95);
+check('adjust: every share set → the rest stays in cash, said', near(ad3.cash, 0.6, 1e-6) && /more stays in cash/.test(ad3.notes[0]), ad3);
+const ad4 = P.adjust([0, 0, 0.5], { 2: 0.3 }, 0.9);
+check('adjust: stocks the planner gave nothing share the rest equally', near(ad4.w[0], 0.3) && near(ad4.w[1], 0.3), ad4);
+const sl = P.sectorLocks([0.1, 0.3, 0.2], ['it', 'it', 'bank'], 'it', 0.2);
+check('sectorLocks: a sector\'s new share split by its stocks\' proportions', near(sl[0], 0.05) && near(sl[1], 0.15) && sl[2] === undefined, sl);
+const mn = P.mixNotes([0.3, 0.1, 0.25], ['it', 'it', 'bank'], ['TCS', 'INFY', 'HDFC'], 0.15, 0.3, 0.35);
+check('mixNotes: a stock and a sector above the limits, a lot of cash', mn.length === 4 && /TCS holds 30\.0%/.test(mn[0]) && mn.some((x) => /it holds 40\.0%/.test(x)) && /in cash/.test(mn[3]), mn);
+
+// ── boosters ──
+const bc = [Object.assign(cand('H1', 'it', 75, 1, 'high', 0.42), { beta: 1.45, ret3: 0.18, cagrHist: 0.3, secScore: 70 }),
+    Object.assign(cand('H2', 'it', 70, 1, 'medium', 0.4), { beta: 1.3, ret3: 0.1, secScore: 70 }),
+    Object.assign(cand('H3', 'it', 68, 1, 'medium', 0.4), { beta: 1.25, ret3: 0.05, secScore: 70 }),
+    Object.assign(cand('L1', 'bank', 80, 2, 'high', 0.2), { beta: 0.7, ret3: 0.1 }),
+    Object.assign(cand('S1', 'auto', 70, -1, 'high', 0.5), { beta: 1.5 }),
+    Object.assign(cand('Q1', 'bank', 56, 0, 'high', 0.4), { beta: 1.3 }),
+    Object.assign(cand('Q2', 'bank', 62, 0, 'high', 0.4), { beta: 1.35, ret3: 0.3, secScore: 60 }),
+    Object.assign(cand('IN', 'it', 90, 2, 'high', 0.4), { beta: 1.6 })];
+const bo1 = P.boosters(bc, { IN: 1 }, { market: 0.12, portMu: 0.13 });
+check('boosters: high beta and / or faster than the plan, buy calls (or a strong Hold), not already in the plan, at most 2 a sector, best first, with reasons',
+    bo1[0].sym === 'H1' && bo1[0].kind === 'both' && bo1.map((x) => x.sym).sort().join() === 'H1,H2,Q2' && bo1[0].mu > 0.14 && bo1[0].why.some((w) => /Beta 1\.45/.test(w.t)) && bo1[0].why.some((w) => /Up 18% in 3 months/.test(w.t)) && bo1[0].boost > bo1[1].boost, bo1.map((x) => x.sym + ':' + x.kind + ':' + x.boost));
+const bo2 = P.boosters(bc.concat([Object.assign(cand('G1', 'pharma', 80, 2, 'high', 0.25), { beta: 0.95, cagrHist: 0.4, secScore: 75 }), Object.assign(cand('G2', 'fmcg', 70, 1, 'high', 0.2), { beta: 0.6, cagrHist: 0.5 })]), { IN: 1 }, { market: 0.12, portMu: 0.13 });
+check('boosters: a fast grower that moves with the market counts as "growth"; a low-beta one does not', bo2.some((x) => x.sym === 'G1' && x.kind === 'growth') && !bo2.some((x) => x.sym === 'G2'), bo2.map((x) => x.sym + ':' + x.kind));
+const sw = P.swapFor({ sym: 'H1', k: 'it' }, [{ sym: 'I1', k: 'it', mu: 0.2 }, { sym: 'I2', k: 'it', mu: 0.12 }, { sym: 'B1', k: 'bank', mu: 0.08 }]);
+const sw2 = P.swapFor({ sym: 'Z', k: 'auto' }, [{ sym: 'I1', k: 'it', mu: 0.2 }, { sym: 'B1', k: 'bank', mu: 0.08 }, { sym: 'X', k: 'bank', mu: 0.01, booster: true }]);
+check('swapFor: the slowest grower of the same sector, else of the plan (never another booster)', sw === 1 && sw2 === 1, [sw, sw2]);
+
+// ── the trade book ──
+const D0 = 20089;   // 1 Jan 2025
+const tbX = P.buyTrades(1e6, [{ sym: 'A', n: 'A', k: 'x', qty: 600, price: 1000 }, { sym: 'B', n: 'B', k: 'y', qty: 800, price: 500 }], D0, P.TAX);
+check('buyTrades: the money in, then whole-share buys whose cost (0.15 %) fits — the largest gives up a share when it does not',
+    tbX[0].side === 'DEPOSIT' && tbX[0].amount === 1e6 && tbX.filter((x) => x.side === 'BUY').length === 2 && tbX[1].qty === 598 && tbX[2].qty === 800 && tbX[1].why === 'Plan buy', tbX);
+const tb = P.buyTrades(1e6, [{ sym: 'A', n: 'A', k: 'x', qty: 600, price: 1000 }, { sym: 'B', n: 'B', k: 'y', qty: 700, price: 500 }], D0, P.TAX);
+let bk = P.book(tb, P.TAX);
+check('book: cash after buys and costs, shares and what they cost', near(bk.cash, 1e6 - 600000 - 350000 - 900 - 525, 1e-6) && bk.pos.A.qty === 600 && near(bk.pos.A.avg, 1000) && bk.deposits === 1e6 && bk.nBuy === 2 && bk.start === D0, bk);
+const tr2 = tb.concat([{ day: D0 + 100, side: 'BUY', sym: 'A', n: 'A', qty: 100, price: 1200, cost: 0 }, { day: D0 + 400, side: 'SELL', sym: 'A', n: 'A', qty: 650, price: 1500, cost: 0 },
+    { day: D0 + 120, side: 'SELL', sym: 'B', n: 'B', qty: 700, price: 450, cost: 0 }]);
+bk = P.book(tr2, P.TAX);
+// A: 600 bought day 0 at 1000 (held 400 d → long-term: 600 × 500 = 300,000) + 50 of the day-100 lot at 1200 (300 d → short-term 50 × 300 = 15,000); B: −35,000 short-term (FY 2025)
+check('book: sales use the oldest shares first; long-term after 365 days; realized gains', bk.pos.A.qty === 50 && near(bk.pos.A.avg, 1200) && near(bk.realized, 300000 + 15000 - 35000) && near(bk.fy[2025].lt, 300000) && near(bk.fy[2025].st, 15000 - 35000), bk.fy);
+check('book: tax per financial year — a short-term loss offsets long-term gains, the exemption once', near(bk.tax, (300000 + 15000 - 35000 - 125000) * 0.125), bk.tax);
+check('fyOf: April–March', P.fyOf(D0) === 2024 && P.fyOf(D0 + 100) === 2025);
+check('bookValue: cash + shares at today\'s prices (a missing price counts at cost)', near(P.bookValue(bk, { A: 2000 }), bk.cash + 50 * 2000) && near(P.bookValue(bk, {}), bk.cash + 50 * 1200));
+
+// ── drift and rebalancing ──
+const tgt = { A: 0.6, B: 0.35 };
+const b0 = P.book(tb, P.TAX), dr0 = P.drift(b0, { A: 1000, B: 500 }, tgt);
+check('drift: on the day of the buy the mix is close to the plan', dr0.max < 0.01, dr0);
+const dr1 = P.drift(b0, { A: 1600, B: 400 }, tgt);
+check('drift: after A rose 60 % and B fell, A is well above its share', dr1.max > 0.1 && dr1.rows.filter((r) => r.sym === 'A')[0].drift > 0.1, dr1);
+const rb = P.rebalance(tb, { A: 1600, B: 400 }, tgt, { day: D0 + 200, threshold: 0.02, t: P.TAX });
+const rbA = rb.rows.filter((r) => r.sym === 'A')[0], rbB = rb.rows.filter((r) => r.sym === 'B')[0];
+const bAfter = P.book(tb.concat(rb.trades), P.TAX), dAfter = P.drift(bAfter, { A: 1600, B: 400 }, tgt);
+check('rebalance: sells what grew above its share, buys what fell below, back within a point of the plan, cash never below zero',
+    rbA.side === 'SELL' && rbB.side === 'BUY' && rb.trades[0].side === 'SELL' && dAfter.max < 0.01 && rb.cashAfter >= 0 && bAfter.cash >= -1e-6 && rb.costs > 0 && rb.turnover > 0, [rb.rows, dAfter.max, rb.cashAfter]);
+const rb0 = P.rebalance(tb, { A: 1600, B: 400 }, tgt, { day: D0 + 200, threshold: 0, t: P.TAX }), d0r = P.drift(P.book(tb.concat(rb0.trades), P.TAX), { A: 1600, B: 400 }, tgt);
+check('rebalance: the cash whole shares leave over is spent a share at a time — every stock and the cash within half a share of the mix', d0r.rows.every((r) => Math.abs(r.drift) * d0r.value <= 1600 / 2 + 1) && Math.abs(d0r.cash.now - d0r.cash.target) * d0r.value <= 1600 && rb0.cashAfter >= 0, [d0r, rb0.cashAfter]);
+check('rebalance: the tax estimate of the sales (short-term, within the year)', rb.taxEst > 0 && near(rb.taxEst, rbA.tq * 600 * 0.2, 1), rb.taxEst);
+const rbC = P.rebalance(tb.concat([{ day: D0 + 5, side: 'DEPOSIT', amount: 200000, why: 'Top-up' }]), { A: 1000, B: 500 }, tgt, { day: D0 + 10, threshold: 0.02, t: P.TAX });
+const dC = P.drift(P.book(tb.concat([{ day: D0 + 5, side: 'DEPOSIT', amount: 200000, why: 'Top-up' }]), P.TAX), { A: 1000, B: 500 }, tgt);
+check('rebalance: extra cash (a top-up) goes to the stocks below their share even within the threshold; the cash gap counts in the drift',
+    dC.max > 0.1 && near(dC.cash.target, 0.05, 1e-9) && rbC.trades.filter((x) => x.side === 'BUY').length === 2 && rbC.rows.every((r) => !r.side || r.side === 'BUY') && rbC.cashAfter < 0.07 * rbC.value, [dC, rbC.rows, rbC.cashAfter]);
+const rbS = P.rebalance(tb, { A: 1010, B: 495 }, tgt, { day: D0 + 10, threshold: 0.02 });
+check('rebalance: nothing to do when every stock is within the threshold', rbS.trades.length === 0, rbS.rows);
+const rbX = P.rebalance(tb, { A: 1000, B: 500, C: 250 }, { A: 0.6, C: 0.35 }, { day: D0 + 10, threshold: 0.02, meta: { C: { n: 'Charlie', k: 'z' } } });
+check('rebalance: a stock leaving the mix is sold in full, a new one is bought with that money', rbX.trades.some((x) => x.side === 'SELL' && x.sym === 'B' && x.qty === 700) && rbX.trades.some((x) => x.side === 'BUY' && x.sym === 'C' && x.n === 'Charlie' && x.qty > 1300), rbX.trades);
+
+// ── the value every day, against Nifty ──
+const rdays = [D0 - 1, D0, D0 + 1, D0 + 2, D0 + 3];
+const px = { A: [990, 1000, 1100, 1100, 1200], B: [500, 500, 450, null, 500] }, nifty = [100, 100, 110, 105, 120];
+const rp = P.replay(tb.concat([{ day: D0 + 2, side: 'DEPOSIT', amount: 10000, why: 'Top-up' }]), rdays, (s, i) => px[s][i], (i) => nifty[i]);
+check('replay: starts on the first trade day, the closes carried forward over a gap', rp.length === 4 && rp[0].day === D0 && near(rp[1].v, b0.cash + 600 * 1100 + 700 * 450) && near(rp[2].v, b0.cash + 10000 + 600 * 1100 + 700 * 450), rp);
+check('replay: the same money in Nifty on the same days', near(rp[1].nifty, 1e6 * 1.1) && near(rp[3].nifty, (1e6 / 100 + 10000 / 105) * 120) && rp[3].dep === 1010000, rp.map((x) => x.nifty));
+
+// ── tracking with a book ──
+const tkB = P.track({ amount: 1e6, monthly: 10000, target: 3e5, start: D0, holdFor: 18, bands: sim.bands, cash: b0.cash, deposits: 1e6, topups: 0, drift: 0.07, realizedBook: 5000,
+    holdings: [{ sym: 'A', n: 'A', qty: 598, buy: 1000, exit: { stop: 800 } }, { sym: 'B', n: 'B', qty: 800, buy: 500, exit: { stop: 400 } }] }, { A: 1000, B: 500 }, { A: 1000, B: 500 }, D0 + 70, {});
+check('track (book): invested = the money actually put in, booked gains counted, drift and a missed top-up flagged', near(tkB.invested, 1e6) && tkB.realized === 5000 && tkB.signals.some((s) => s.k === 'rebalance' && /7 points/.test(s.t)) && tkB.signals.some((s) => s.k === 'topup' && /2 months/.test(s.t)), tkB.signals);
+const tkR = P.track({ amount: 1e6, target: 3e5, start: D0, bands: sim.bands, cash: 0, lastRebal: D0, holdings: [] }, {}, {}, D0 + 95, {});
+check('track (book): three months since the mix was set → check it', tkR.signals.some((s) => s.k === 'rebalance' && /Three months/.test(s.t)), tkR.signals);
+
 console.log('\n' + (n - bad) + ' of ' + n + ' passed');
 process.exit(bad ? 1 : 0);

@@ -20,15 +20,23 @@ var ISPL = (function () {
     var KEY = 'is.plan.v1', DAYMS = 86400000;
     var PAL = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'], CASH = '#cbd5e1';
     var BAND = '#257de0', MED = '#1d4ed8', GOAL = '#008a17', ACT = '#f47230';
+    var MODES = [{ k: 'auto', n: 'Growing sectors', s: 'the planner picks', ic: 'fa-seedling', t: 'The strongest growing sectors right now, two or three stocks with buy calls in each' },
+        { k: 'one', n: 'One sector', s: 'its best stocks', ic: 'fa-bullseye', t: 'Everything in one sector you choose — its recommended stocks' },
+        { k: 'sectors', n: 'Several sectors', s: 'tick them', ic: 'fa-layer-group', t: 'The sectors you tick — the recommended stocks of each' },
+        { k: 'all', n: 'All sectors', s: 'best stock in each', ic: 'fa-border-all', t: 'A spread over the whole market: the best stock in every sector with a buy call' },
+        { k: 'stocks', n: 'Stocks I pick', s: 'search them', ic: 'fa-star', t: 'Exactly the stocks you pick — the planner sizes them' }];
     var S = load(), el = null, ensure = null, DATA = null, RES = null, VAR = null, varRun = 0, SAVED = [], savedLoaded = false, OPEN = null, view = 'plan', dataTimer = null;
 
     function load() {
         var d = {
-            amount: '10 lakh', target: '5 lakh', years: 2, monthly: '', risk: 'balanced', market: 'normal', mode: 'auto', sectors: [], stocks: [], exclude: [],
-            maxStocks: '', cash: '', entry: 'now', afterTax: false, conf: 0.6, paths: 3000, ran: false,
+            amount: '10 lakh', target: '5 lakh', years: 2, monthly: '', risk: 'balanced', market: 'normal', mode: 'auto', sectors: [], sector1: '', stocks: [], exclude: [],
+            add: [], boost: {}, locks: {}, maxStocks: '', cash: '', entry: 'now', afterTax: false, conf: 0.6, paths: 3000, ran: false,
             tax: { stcg: 20, ltcg: 12.5, exempt: 125000, cost: 0.15, cashRate: 6.5 }
         };
         try { var o = JSON.parse(localStorage.getItem(KEY) || 'null'); if (o) { Object.assign(d, o); d.tax = Object.assign({ stcg: 20, ltcg: 12.5, exempt: 125000, cost: 0.15, cashRate: 6.5 }, o.tax || {}); } } catch (e) { /* defaults */ }
+        if (!Array.isArray(d.add)) d.add = [];
+        if (!d.boost || typeof d.boost !== 'object') d.boost = {};
+        if (!d.locks || typeof d.locks !== 'object') d.locks = {};
         return d;
     }
     function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* full */ } }
@@ -69,6 +77,9 @@ var ISPL = (function () {
         cands.forEach(function (c) {
             var al = P.alignReturns([c.c], cal.bench), s = P.stats(al.lr[0], al.rb);
             c.vol = s ? s.vol : null; c.beta = s ? s.beta : null; c.cagrHist = s ? s.cagr : null; c.maxDD = s ? s.maxDD : null; c.proxied = al.proxied[0];
+            var L = c.c.length - 1; while (L >= 0 && c.c[L] == null) L--;
+            var j = L - 63; while (j >= 0 && c.c[j] == null) j--;
+            c.ret3 = L >= 0 && j >= 0 && c.c[j] > 0 ? c.c[L] / c.c[j] - 1 : null;
         });
         DATA = { key: key, ready: true, cal: cal, cands: cands, secs: secs, busy: st.busy, H: st.H, lastAt: st.lastAt, fundN: cands.filter(function (c) { return c.hasF; }).length };
         return DATA;
@@ -84,11 +95,21 @@ var ISPL = (function () {
         else if (!(target > 0)) err = 'Enter the profit you want — e.g. 5 lakh, or 50%';
         else if (!(years >= 0.5 && years <= 15)) err = 'Choose how long — between 6 months and 15 years';
         else if (S.monthly && monthly == null) err = 'The monthly top-up is not an amount — e.g. 10k, 25,000';
+        else if (S.mode === 'one' && !S.sector1) err = 'Choose the sector to invest in';
+        else if (S.mode === 'sectors' && !S.sectors.length) err = 'Tick at least one sector';
+        else if (S.mode === 'stocks' && !S.stocks.length) err = 'Pick at least one stock';
         var mx = S.maxStocks ? Math.round(+S.maxStocks) : null, cash = S.cash !== '' && S.cash != null ? +S.cash / 100 : null;
-        return { err: err, inp: { amount: amount, target: target, years: years, monthly: monthly || 0, risk: S.risk, market: S.market, mode: S.mode, sectors: S.sectors.slice(), stocks: S.stocks.slice(), exclude: S.exclude.slice(),
+        return { err: err, inp: { amount: amount, target: target, years: years, monthly: monthly || 0, risk: S.risk, market: S.market, mode: S.mode, sectors: S.mode === 'one' ? (S.sector1 ? [S.sector1] : []) : S.sectors.slice(),
+            stocks: S.stocks.slice(), exclude: S.exclude.slice(), add: S.add.slice(), boost: Object.assign({}, S.boost), locks: Object.assign({}, S.locks),
             maxStocks: mx >= 1 && mx <= 30 ? mx : null, cash: cash != null && cash >= 0 && cash <= 0.5 ? cash : null, entry: S.entry, afterTax: !!S.afterTax } };
     }
-    function sigOf(inp) { return [inp.amount, inp.target, inp.years, inp.monthly, inp.risk, inp.market, inp.mode, inp.sectors.join(','), inp.stocks.join(','), inp.exclude.join(','), inp.maxStocks, inp.cash, inp.afterTax ? 1 : 0, inp.shock ? 1 : 0].join('|'); }
+    function lockSig(l) { return Object.keys(l || {}).sort().map(function (k) { return k + ':' + Math.round(l[k] * 10000); }).join(','); }
+    function sigOf(inp) {
+        return [inp.amount, inp.target, inp.years, inp.monthly, inp.risk, inp.market, inp.mode, inp.sectors.join(','), inp.stocks.join(','), inp.exclude.join(','), inp.maxStocks, inp.cash, inp.afterTax ? 1 : 0, inp.shock ? 1 : 0,
+            (inp.add || []).join(','), Object.keys(inp.boost || {}).sort().join(','), lockSig(inp.locks)].join('|');
+    }
+    /** The goal and the choices of the form only (not the shares you set in the table): has the form changed since the plan was made? */
+    function formSig(inp) { return [inp.amount, inp.target, inp.years, inp.monthly, inp.risk, inp.market, inp.mode, inp.sectors.join(','), inp.stocks.join(','), inp.maxStocks, inp.cash, inp.afterTax ? 1 : 0].join('|'); }
 
     // ─────────────── the plan ───────────────
     function build(inp, o) {
@@ -97,7 +118,7 @@ var ISPL = (function () {
         if (!D || !D.ready) throw new Error('The sector prices are still being read — the plan is made as soon as they are in.');
         var need = P.needed({ amount: inp.amount, target: inp.target, years: inp.years, monthly: inp.monthly });
         var ranked = P.rankSectors(D.secs, inp.risk);
-        var pk = P.pickStocks(D.cands, ranked, { risk: inp.risk, mode: inp.mode, sectors: inp.sectors, stocks: inp.stocks, exclude: inp.exclude, maxStocks: inp.maxStocks });
+        var pk = P.pickStocks(D.cands, ranked, { risk: inp.risk, mode: inp.mode, sectors: inp.sectors, stocks: inp.stocks, exclude: inp.exclude, maxStocks: inp.maxStocks, add: inp.add, boost: inp.boost });
         if (!pk.picks.length) return { empty: true, inp: inp, need: need, ranked: ranked, pk: pk };
         var mkt = P.MARKET[inp.market] || P.MARKET.normal;
         var picks = pk.picks.map(function (p) {
@@ -105,19 +126,35 @@ var ISPL = (function () {
             return Object.assign({}, p, { mu: e.mu, muParts: e.parts, betaUsed: e.beta });
         });
         var al = P.alignReturns(picks.map(function (p) { return p.c; }), D.cal.bench), cv = P.covariance(al.lr);
-        var alloc = P.allocate(picks, cv.cov, { risk: inp.risk, cash: inp.cash });
+        var alloc = P.allocate(picks, cv.cov, { risk: inp.risk, cash: inp.cash, capS: inp.mode === 'one' ? 1 : undefined });
+        // the shares you set stay; every other stock shares the rest in the planner's proportions
+        var wBase = alloc.w.slice(), cashBase = alloc.cash, locked = {}, nLock = 0, mix = null;
+        picks.forEach(function (p, k) { if (inp.locks && inp.locks[p.sym] != null) { locked[k] = inp.locks[p.sym]; nLock++; } });
+        if (nLock) {
+            mix = P.adjust(wBase, locked, 1 - cashBase);
+            mix.warn = P.mixNotes(mix.w, picks.map(function (p) { return p.sn; }), picks.map(function (p) { return p.n; }), alloc.cap, alloc.capS, mix.cash);
+            mix.locked = locked;
+            alloc = Object.assign({}, alloc, { w: mix.w, cash: mix.cash });
+        }
         var mu = picks.map(function (p) { return p.mu; }), tax = taxSet();
         var port = P.portfolio(alloc.w, mu, cv.cov, alloc.cash, tax.cashRate);
         var bl = P.blocks(al.lr, mu), M = Math.min(180, Math.max(need.n * 2, need.n + 24));
-        var sim = P.simulate({ bl: bl, w: alloc.w, cash: alloc.cash, cashRate: tax.cashRate, amount: inp.amount, monthly: inp.monthly, target: inp.target, months: need.n, maxMonths: M,
-            paths: o.paths || S.paths, seed: P.hash(sigOf(inp) + '|' + D.key), tax: tax, afterTax: inp.afterTax,
-            shock: inp.shock ? { size: -0.2, months: 3, beta: picks.map(function (p) { return p.betaUsed; }) } : null });
-        var res = { inp: inp, need: need, ranked: ranked, pk: pk, picks: picks, alloc: alloc, port: port, sim: sim, rbar: cv.rbar, mkt: mkt, D: D, start: today(), verdict: P.verdict(sim.pHit), at: Date.now(), days: al.L };
+        // one seed for every plan made from the same prices: two plans differ because of their choices, not the dice
+        var simArgs = { bl: bl, cashRate: tax.cashRate, amount: inp.amount, monthly: inp.monthly, target: inp.target, months: need.n, maxMonths: M,
+            paths: o.paths || S.paths, seed: P.hash('plan|' + D.key), tax: tax, afterTax: inp.afterTax,
+            shock: inp.shock ? { size: -0.2, months: 3, beta: picks.map(function (p) { return p.betaUsed; }) } : null };
+        var sim = P.simulate(Object.assign({ w: alloc.w, cash: alloc.cash }, simArgs));
+        var res = { inp: inp, need: need, ranked: ranked, pk: pk, picks: picks, alloc: alloc, port: port, sim: sim, rbar: cv.rbar, mkt: mkt, D: D, start: today(), verdict: P.verdict(sim.pHit), at: Date.now(), days: al.L,
+            wBase: wBase, cashBase: cashBase, mix: mix };
+        if (nLock && !o.light) res.baseSim = P.simulate(Object.assign({ w: wBase, cash: cashBase }, simArgs));
         if (!o.light) {
             res.orders = P.orders(inp.amount, picks, alloc.w);
             res.exits = picks.map(function (p) { return P.exitFor(p, need.rate, inp.years, inp.risk); });
             res.schedule = P.buySchedule(inp.entry, today());
             res.taxAt = sim.atH ? P.taxOn(sim.atH.p50 - sim.atH.invested, sim.atH.p50, need.n, tax) : null;
+            var have = {}; picks.forEach(function (p) { have[p.sym] = 1; });
+            res.boost = P.boosters(D.cands, have, { market: mkt.r, rf: tax.cashRate, portMu: port.mu, exclude: inp.exclude, n: 8 });
+            res.boost.forEach(function (b) { b.swap = P.swapFor(b, picks); });
         }
         return res;
     }
@@ -129,17 +166,54 @@ var ISPL = (function () {
         var out = el && el.querySelector('.pl-out');
         if (out && !silent) out.classList.add('pl-busy');
         setTimeout(function () {
+            var fk = focusKey();
             try { RES = build(r.inp); S.ran = true; save(); }
             catch (e) { RES = null; C.toast(e.message, 'err'); }
             if (out) out.classList.remove('pl-busy');
-            VAR = null; paintOut();
-            if (RES && !RES.empty) whatIfs();
+            VAR = null; BP = null; paintOut();
+            if (fk) refocus(fk);
+            if (RES && !RES.empty) { whatIfs(); boostPreviews(); }
         }, 30);
+    }
+    /** A copy of the inputs with `list` (boosters) added and `share` of the money split between them. */
+    function boostInp(inp, list, share) {
+        var add = (inp.add || []).slice(), boost = Object.assign({}, inp.boost), locks = Object.assign({}, inp.locks);
+        list.forEach(function (b) { if (add.indexOf(b.sym) < 0) add.push(b.sym); boost[b.sym] = 1; locks[b.sym] = Math.round(share / list.length * 10000) / 10000; });
+        return Object.assign({}, inp, { add: add, boost: boost, locks: locks });
+    }
+    /** The strongest boosters, from different sectors where the list allows it. */
+    function topBoosters(list, n) {
+        var out = [], secs = {};
+        list.forEach(function (b) { if (out.length < n && !secs[b.k]) { out.push(b); secs[b.k] = 1; } });
+        list.forEach(function (b) { if (out.length < n && out.indexOf(b) < 0) out.push(b); });
+        return out;
+    }
+    /** The booster card's sleeves: 10 / 20 / 30 % in the three strongest boosters, each simulated with the plan's own futures. */
+    var BP = null, bpRun = 0;
+    function boostPreviews() {
+        if (!RES || RES.empty || !RES.boost || RES.boost.length < 2) { BP = null; paintBoost(); return; }
+        var id = ++bpRun, top = topBoosters(RES.boost, 3);
+        BP = { top: top, rows: [0.1, 0.2, 0.3].map(function (sh) { return { share: sh, res: null, err: '' }; }), done: 0 };
+        paintBoost();
+        var i = 0;
+        function next() {
+            if (id !== bpRun || !BP || i >= BP.rows.length) return;
+            var row = BP.rows[i++];
+            try { row.res = build(boostInp(RES.inp, top, row.share), { light: true }); } catch (e) { row.err = e.message; }
+            BP.done++;
+            paintBoost();
+            setTimeout(next, 0);
+        }
+        setTimeout(next, 120);
     }
 
     // ─────────────── what if … ───────────────
     function whatIfs() {
         var base = RES, id = ++varRun, list = P.variants(base.inp, base.sim);
+        if (base.boost && base.boost.length >= 2) {
+            var top = topBoosters(base.boost, 3);
+            list.push({ k: 'boost20', label: 'Put 20 % in high-growth boosters (' + top.map(function (b) { return b.n; }).join(', ') + ')', inp: boostInp(base.inp, top, 0.2) });
+        }
         VAR = { list: list.map(function (v) { return { v: v, res: null, err: '' }; }), done: 0 };
         paintWhatIf();
         var i = 0;
@@ -159,7 +233,7 @@ var ISPL = (function () {
         var i = row.v.inp;
         if (k === 'shock') { C.toast('A what-if only — the shock is not part of your plan'); return; }
         S.amount = P.inr(i.amount, true).replace('₹', ''); S.target = P.inr(i.target, true).replace('₹', ''); S.years = i.years; S.monthly = i.monthly ? P.inr(i.monthly, true).replace('₹', '') : '';
-        S.risk = i.risk; S.market = i.market; save(); syncForm(); run();
+        S.risk = i.risk; S.market = i.market; S.add = (i.add || []).slice(); S.boost = Object.assign({}, i.boost); S.locks = Object.assign({}, i.locks); save(); syncForm(); run();
         var f = el.querySelector('.pl-out'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
@@ -235,6 +309,23 @@ var ISPL = (function () {
         var b = el.querySelector('.pl-stale');
         if (b) { b.hidden = false; return; }
     }
+    /** The form was changed after the plan was made: say so above the plan, and the Invest button becomes "Update my plan". */
+    function paintDirty() {
+        var b = el && el.querySelector('.pl-dirty'), go = el && el.querySelector('.pl-go'), r = inputs();
+        var dirty = !!(RES && !r.err && formSig(r.inp) !== formSig(RES.inp));
+        if (go) { go.classList.toggle('pl-pulse', dirty); go.innerHTML = RES && !RES.empty && dirty ? '<i class="fas fa-rotate"></i> Update my plan' : '<i class="fas fa-wand-magic-sparkles"></i> Invest — make my plan'; }
+        if (!b) return;
+        b.hidden = !dirty;
+        if (!dirty) return;
+        var i = RES.inp;
+        b.innerHTML = '<i class="fas fa-pen-to-square"></i><span>You changed the goal — the plan below is still for <b>' + esc(inr(i.amount)) + ' → +' + esc(inr(i.target)) + ' in ' + esc(P.months(RES.need.n)) + '</b>, ' + esc((P.RISK[i.risk] || P.RISK.balanced).n.toLowerCase()) + ' risk, ' + esc(modeText(i)) + '.</span>' +
+            '<button class="btn sm btn-primary pl-upd2"><i class="fas fa-rotate"></i> Update my plan</button>';
+        b.querySelector('.pl-upd2').onclick = function () { run(); };
+    }
+    function modeText(i) {
+        var n = function (k) { var s = secInfo(k); return s ? s.n : k; };
+        return { auto: 'the growing sectors', one: 'one sector (' + (i.sectors[0] ? n(i.sectors[0]) : '—') + ')', sectors: i.sectors.length + ' sector' + (i.sectors.length === 1 ? '' : 's') + ' you picked', all: 'all sectors', stocks: i.stocks.length + ' stock' + (i.stocks.length === 1 ? '' : 's') + ' you picked' }[i.mode] || '';
+    }
 
     // ─────────────── the form ───────────────
     function paintForm() {
@@ -252,7 +343,7 @@ var ISPL = (function () {
             '<div class="pl-need"></div>' +
             '<div class="pl-l">Risk<div class="seg pl-risk">' + risk + '</div><small class="pl-hint pl-riskwhy"></small></div>' +
             '<div class="pl-l">Market over your period<div class="seg pl-mkt">' + mkt + '</div><small class="pl-hint">Your view of Nifty a year; the stocks\' expected growth starts from it</small></div>' +
-            '<div class="pl-l">Choose from<div class="seg pl-mode"><button data-mode="auto">Growing sectors</button><button data-mode="sectors">Sectors I pick</button><button data-mode="stocks">Stocks I pick</button></div></div>' +
+            '<div class="pl-l">Invest in<div class="pl-modes pl-mode">' + MODES.map(function (m) { return '<button data-mode="' + m.k + '" title="' + esc(m.t) + '"><i class="fas ' + m.ic + '"></i><b>' + esc(m.n) + '</b><small>' + esc(m.s) + '</small></button>'; }).join('') + '</div></div>' +
             '<div class="pl-pick"></div>' +
             '<details class="pl-more"><summary>More choices</summary>' +
             '<label class="pl-l">At most how many stocks<input class="pl-in sm" data-f="maxStocks" type="number" min="1" max="30" placeholder="auto"></label>' +
@@ -296,13 +387,14 @@ var ISPL = (function () {
         f.querySelector('[data-h="target"]').innerHTML = t != null ? esc(inr(t, true)) + (a ? ' · ' + pct(t / a, 0) + ' of what you invest' : '') : S.target ? '<span class="pl-bad">not an amount — try 5 lakh or 50%</span>' : '';
         f.querySelector('[data-h="monthly"]').innerHTML = m != null ? esc(inr(m, true)) + ' a month' : S.monthly ? '<span class="pl-bad">not an amount</span>' : '';
         var box = f.querySelector('.pl-need'), r = inputs();
-        if (r.err) { box.innerHTML = ''; return; }
+        if (r.err && !/^(Choose the sector|Tick at least|Pick at least)/.test(r.err)) { box.innerHTML = ''; paintDirty(); return; }
         var n = P.needed(r.inp), D = data(), lvl = n.rate == null ? '' : n.rate <= 0.1 ? 'ok' : n.rate <= 0.16 ? 'mid' : n.rate <= 0.25 ? 'hi' : 'xhi';
         box.innerHTML = '<div class="pl-needv ' + lvl + '"><span>Needs</span><b>' + pct(n.rate, 1) + '</b><span>a year</span></div><div class="pl-needt">' +
             esc(inr(n.invested)) + ' → ' + esc(inr(n.goal)) + ' by ' + esc(monthDate(D && D.ready ? today() : X.dayOf(Date.now()), n.n)) + '. ' +
             ({ ok: 'In line with what the market has usually given.', mid: 'Above the market\'s usual pace — stock picking has to help.', hi: 'Well above the market\'s usual pace — a stretch.', xhi: 'Far above what markets usually give — very unlikely without big risks.' }[lvl] || '') +
             ' <span class="pl-reality"></span></div>';
         reality(n.rate, r.inp.years);
+        paintDirty();
     }
     var REAL = { years: null, rc: null, loading: null };
     /** How often Nifty itself grew this fast over the same length of time (its long history, kept on this PC). */
@@ -324,17 +416,40 @@ var ISPL = (function () {
             if (RES) paintHero();
         }, function () { REAL.loading = null; });
     }
+    /** The sector chips (strongest first) and, for the chosen ones, the recommended stocks the planner would take — each can be left out here. */
     function paintPick() {
         var box = el.querySelector('.pl-pick'), D = data();
         if (S.mode === 'auto') { box.innerHTML = '<small class="pl-hint"><i class="fas fa-seedling"></i> The planner chooses the growing sectors and the stocks with buy calls in them.</small>'; return; }
         if (!D || !D.ready) { box.innerHTML = '<small class="pl-hint">The list appears when the sector prices are in.</small>'; return; }
-        if (S.mode === 'sectors') {
-            var ranked = P.rankSectors(D.secs, S.risk);
+        var ranked = P.rankSectors(D.secs, S.risk);
+        if (S.mode === 'all') {
+            var withBuy = ranked.filter(function (s) { var i = secInfo(s.k); return i && i.buys > 0; });
+            box.innerHTML = '<small class="pl-hint"><i class="fas fa-border-all"></i> The best stock in each sector with a buy call — <b>' + withBuy.length + '</b> of ' + ranked.length + ' sectors today: ' + esc(withBuy.slice(0, 8).map(function (s) { return s.n; }).join(', ')) + (withBuy.length > 8 ? ' …' : '') + '. A spread over the whole market; set "At most how many stocks" in More choices to keep only the strongest sectors.</small>';
+            return;
+        }
+        if (S.mode === 'sectors' || S.mode === 'one') {
+            var one = S.mode === 'one', sel = one ? (S.sector1 ? [S.sector1] : []) : S.sectors;
             box.innerHTML = '<div class="pl-chips">' + ranked.map(function (s) {
-                var on = S.sectors.indexOf(s.k) >= 0, col = s.strength == null ? '#94a3b8' : s.strength >= 62 ? '#047857' : s.strength >= 50 ? '#0f766e' : s.strength >= 40 ? '#b45309' : '#b91c1c';
-                return '<button class="pl-chip' + (on ? ' on' : '') + '" data-sec="' + esc(s.k) + '" title="' + esc(s.why.map(function (w) { return w.t; }).join(' · ')) + '"><i style="background:' + col + '"></i>' + esc(s.n) + ' <small>' + (s.strength == null ? '—' : s.strength) + '</small></button>';
-            }).join('') + '</div><small class="pl-hint">' + (S.sectors.length ? S.sectors.length + ' picked' : 'Tick the sectors — the number is how strong it is now (growth, earnings, movement, season)') + '</small>';
-            each(box, '[data-sec]', function (b) { b.onclick = function () { var k = b.getAttribute('data-sec'), i = S.sectors.indexOf(k); if (i >= 0) S.sectors.splice(i, 1); else S.sectors.push(k); save(); paintPick(); }; });
+                var on = sel.indexOf(s.k) >= 0, col = s.strength == null ? '#94a3b8' : s.strength >= 62 ? '#047857' : s.strength >= 50 ? '#0f766e' : s.strength >= 40 ? '#b45309' : '#b91c1c', info = secInfo(s.k);
+                return '<button class="pl-chip' + (on ? ' on' : '') + '" data-sec="' + esc(s.k) + '" title="' + esc(s.why.map(function (w) { return w.t; }).join(' · ')) + '"><i style="background:' + col + '"></i>' + esc(s.n) + ' <small>' + (s.strength == null ? '—' : s.strength) + (info && info.buys ? ' · ' + info.buys + ' buy' : '') + '</small></button>';
+            }).join('') + '</div><small class="pl-hint">' + (sel.length ? (one ? 'The planner takes the recommended stocks of this sector' : sel.length + ' picked — the planner takes the recommended stocks of each') : one ? 'Choose the sector — the number is how strong it is now (growth, earnings, movement, season), then how many stocks have a buy call' : 'Tick the sectors — the number is how strong it is now (growth, earnings, movement, season)') + '</small>' +
+                sel.map(function (k) { return stockPreview(D, k, one); }).join('');
+            each(box, '[data-sec]', function (b) {
+                b.onclick = function () {
+                    var k = b.getAttribute('data-sec');
+                    if (one) S.sector1 = S.sector1 === k ? '' : k;
+                    else { var i = S.sectors.indexOf(k); if (i >= 0) S.sectors.splice(i, 1); else S.sectors.push(k); }
+                    save(); paintPick(); paintHints();
+                };
+            });
+            each(box, '[data-tog]', function (a) {
+                a.onclick = function (e) {
+                    e.preventDefault();
+                    var s = a.getAttribute('data-tog'), i = S.exclude.indexOf(s);
+                    if (i >= 0) S.exclude.splice(i, 1); else S.exclude.push(s);
+                    save(); paintPick(); paintExcl(); paintDirty();
+                };
+            });
             return;
         }
         box.innerHTML = '<div class="pl-ssearch"><input class="pl-in pl-sq" placeholder="Find a stock — name, code or sector" autocomplete="off"><div class="pl-sugg" hidden></div></div>' +
@@ -352,6 +467,17 @@ var ISPL = (function () {
         };
         q.onblur = function () { setTimeout(function () { sg.hidden = true; }, 150); };
         each(box, '[data-rm]', function (a) { a.onclick = function (e) { e.preventDefault(); S.stocks = S.stocks.filter(function (x) { return x !== a.getAttribute('data-rm'); }); save(); paintPick(); }; });
+    }
+    function stockPreview(D, k, one) {
+        var info = secInfo(k), list = P.sectorStocks(D.cands, k, { risk: S.risk, exclude: S.exclude });
+        if (!list.length) return '<div class="pl-prev"><b>' + esc(info ? info.n : k) + '</b><small class="muted"> — no stock with a call in this sector</small></div>';
+        var shown = list.slice(0, one ? 12 : 6);
+        return '<div class="pl-prev"><div class="pl-prevh"><b>' + esc(info ? info.n : k) + '</b>' + (info && info.callN ? ' <span class="muted">' + esc(info.callN) + '</span>' : '') + '<span class="sp"></span><small class="muted">' + list.filter(function (x) { return x.ok; }).length + ' recommended</small></div>' +
+            shown.map(function (x) {
+                var c = candOf(x.sym);
+                return '<div class="pl-prow' + (x.ok ? '' : ' off') + '"><i class="fas ' + (x.ok ? 'fa-circle-check' : 'fa-circle-minus') + '"></i><span class="pl-pn">' + esc(x.n) + '</span>' + (c ? callChip(c.call) : '') + ' <small class="muted">' + x.score + '</small>' +
+                    (x.why ? '<small class="pl-pwhy">' + esc(x.why) + '</small>' : '') + '<span class="sp"></span><a href="#" data-tog="' + esc(x.sym) + '" title="' + (x.why === 'left out by you' ? 'Put it back' : 'Leave it out') + '">' + (x.why === 'left out by you' ? '↩' : '✕') + '</a></div>';
+            }).join('') + (list.length > shown.length ? '<small class="muted">+' + (list.length - shown.length) + ' more</small>' : '') + '</div>';
     }
     function paintExcl() {
         var box = el.querySelector('.pl-excl');
@@ -398,16 +524,18 @@ var ISPL = (function () {
         }
         out.innerHTML =
             '<div class="pl-stale sx-card" hidden><i class="fas fa-rotate"></i> New prices are in. <button class="btn sm btn-primary pl-upd">Update the plan</button></div>' +
+            '<div class="pl-dirty sx-card" hidden></div>' +
             '<div class="sx-card pl-hero"></div>' +
             '<div class="pl-row2"><div class="sx-card pl-fan"><div class="sx-h"><b>Your money over time</b><span class="muted">' + RES.sim.P.toLocaleString() + ' simulated futures · hover for any month</span></div><div class="pl-fanbox"></div><div class="pl-leg"></div></div>' +
             '<div class="sx-card pl-hitc"><div class="sx-h"><b>When you get there</b></div><div class="pl-hitbox"></div><div class="pl-hitt"></div></div></div>' +
             '<div class="sx-card pl-alloc"></div>' +
+            '<div class="sx-card pl-boost"></div>' +
             '<div class="pl-row2 b"><div class="sx-card pl-what"></div><div class="sx-card pl-why"></div></div>' +
             '<div class="sx-card pl-sell"></div>' +
             '<div class="pl-aibox"></div>' +
             '<details class="sx-card pl-assume"><summary><b>How these numbers are made</b></summary><div class="pl-assumeb"></div></details>';
         out.querySelector('.pl-upd').onclick = function () { run(); };
-        paintHero(); paintFan(); paintHit(); paintAlloc(); paintWhy(); paintWhatIf(); paintSell(); paintAssume();
+        paintHero(); paintFan(); paintHit(); paintAlloc(); paintBoost(); paintWhy(); paintWhatIf(); paintSell(); paintAssume(); paintDirty();
         if (RES.D.key !== (data() || {}).key) paintStale();
     }
     function ringSvg(p, tone, size) {
@@ -464,9 +592,11 @@ var ISPL = (function () {
             (RES.taxAt ? tile('Tax + costs at the typical result', inr(RES.taxAt.tax + RES.taxAt.cost), RES.need.n >= 12 ? 'long-term gains tax' : 'short-term gains tax', '') : '') +
             '</div>' +
             (real != null ? '<div class="pl-realbar"><i class="fas fa-landmark"></i> Reality check: Nifty grew ' + pct(n.rate, 0) + '+ a year in <b>' + real + '%</b> of all ' + REAL.years + '-year periods since ' + REAL.from + ' (typical ' + pct(REAL.rc.p50, 0) + ', best 1 in 10 ' + pct(REAL.rc.p90, 0) + ').</div>' : '') +
-            '<div class="pl-acts"><button class="btn btn-primary pl-save"><i class="fas fa-floppy-disk"></i> Save &amp; track this plan</button>' +
+            '<div class="pl-acts"><button class="btn btn-primary pl-paper" title="Buy these shares on paper at the last close and follow them day by day — the plan is locked once you confirm"><i class="fas fa-flask"></i> Paper trade this plan</button>' +
+            '<button class="btn pl-save"><i class="fas fa-floppy-disk"></i> Save &amp; track</button>' +
             '<button class="btn pl-ai"><i class="fas fa-wand-magic-sparkles"></i> AI review</button><button class="btn pl-xls"><i class="fas fa-file-excel"></i> Excel</button><button class="btn pl-copy"><i class="fas fa-copy"></i> Copy</button></div>';
         box.querySelector('.pl-save').onclick = savePlanDialog;
+        box.querySelector('.pl-paper').onclick = paperFromPlan;
         box.querySelector('.pl-ai').onclick = aiReview;
         box.querySelector('.pl-xls').onclick = exportExcel;
         box.querySelector('.pl-copy').onclick = function () { var t = planText(); C.copy(t, E.md(t)); };
@@ -481,7 +611,7 @@ var ISPL = (function () {
         var W = Math.max(420, box.clientWidth || 760), Hh = 300, pl = 74, pr = 96, pt = 16, pb = 30, M = sim.M, b = sim.bands;
         var goal = function (m) { return o.amount + (o.monthly || 0) * m + o.target; };
         var hi = Math.max(b.p95[M], goal(M)) * 1.04, lo = Math.min(b.p5.reduce(function (a, v) { return Math.min(a, v); }, Infinity), o.amount) * 0.92;
-        (o.actual || []).forEach(function (a) { hi = Math.max(hi, a.v * 1.04); lo = Math.min(lo, a.v * 0.96); });
+        (o.actual || []).concat(o.bench || []).forEach(function (a) { hi = Math.max(hi, a.v * 1.04); lo = Math.min(lo, a.v * 0.96); });
         var x = function (m) { return pl + (W - pl - pr) * m / M; }, y = function (v) { return pt + (Hh - pt - pb) * (1 - (v - lo) / (hi - lo)); };
         function area(a, z) { var s = 'M' + x(0) + ',' + y(a[0]); for (var m = 1; m <= M; m++) s += 'L' + x(m) + ',' + y(a[m]); for (var k = M; k >= 0; k--) s += 'L' + x(k) + ',' + y(z[k]); return s + 'Z'; }
         function line(f) { var s = ''; for (var m = 0; m <= M; m++) s += (m ? 'L' : 'M') + x(m).toFixed(1) + ',' + y(f(m)).toFixed(1); return s; }
@@ -493,7 +623,7 @@ var ISPL = (function () {
         var hf = o.holdFor, H = sim.H;
         var svg = '<svg class="pl-fsvg" width="' + W + '" height="' + Hh + '" role="img" aria-label="Simulated value of the plan month by month">' +
             ticks.map(function (t) { return '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y(t) + '" y2="' + y(t) + '" class="gr"/><text x="' + (pl - 6) + '" y="' + y(t) + '" class="ax" text-anchor="end" dominant-baseline="central">' + esc(inr(t)) + '</text>'; }).join('') +
-            xt.map(function (m) { return '<text x="' + x(m) + '" y="' + (Hh - 10) + '" class="ax" text-anchor="middle">' + esc(m ? monthDate(o.start, m) : 'Now') + '</text>'; }).join('') +
+            xt.map(function (m) { return '<text x="' + x(m) + '" y="' + (Hh - 10) + '" class="ax" text-anchor="middle">' + esc(m ? monthDate(o.start, m) : o.label0 || 'Now') + '</text>'; }).join('') +
             '<path d="' + area(b.p95, b.p5) + '" fill="' + BAND + '" fill-opacity=".13"/>' +
             '<path d="' + area(b.p75, b.p25) + '" fill="' + BAND + '" fill-opacity=".24"/>' +
             '<path d="' + line(function (m) { return m < sim.invested.length ? sim.invested[m] : o.amount + (o.monthly || 0) * m; }) + '" class="inv"/>' +
@@ -501,6 +631,7 @@ var ISPL = (function () {
             '<path d="' + line(function (m) { return b.p50[m]; }) + '" class="med" stroke="' + MED + '"/>' +
             '<line x1="' + x(H) + '" x2="' + x(H) + '" y1="' + pt + '" y2="' + (Hh - pb) + '" class="hz"/><text x="' + (x(H) + 4) + '" y="' + (pt + 10) + '" class="lb">your date</text>' +
             (hf && hf !== H && hf <= M ? '<line x1="' + x(hf) + '" x2="' + x(hf) + '" y1="' + pt + '" y2="' + (Hh - pb) + '" class="hf"/><text x="' + (x(hf) + 4) + '" y="' + (pt + 24) + '" class="lb hfl">stay invested</text>' : '') +
+            (o.bench && o.bench.length > 1 ? '<path d="' + o.bench.map(function (a, k) { return (k ? 'L' : 'M') + x(a.m).toFixed(1) + ',' + y(a.v).toFixed(1); }).join('') + '" class="nif"/>' : '') +
             (o.actual && o.actual.length ? '<path d="' + o.actual.map(function (a, k) { return (k ? 'L' : 'M') + x(a.m).toFixed(1) + ',' + y(a.v).toFixed(1); }).join('') + '" class="act" stroke="' + ACT + '"/>' +
                 '<circle cx="' + x(o.actual[o.actual.length - 1].m) + '" cy="' + y(o.actual[o.actual.length - 1].v) + '" r="4.5" fill="' + ACT + '" stroke="#fff" stroke-width="2"/>' : '') +
             '<text x="' + (W - pr + 6) + '" y="' + y(goal(M)) + '" class="lb" fill="' + GOAL + '" dominant-baseline="central">goal ' + esc(inr(goal(M))) + '</text>' +
@@ -511,22 +642,24 @@ var ISPL = (function () {
         rect.addEventListener('mousemove', function (e) {
             var bb = rect.getBoundingClientRect(), m = Math.max(0, Math.min(M, Math.round((e.clientX - bb.left) / bb.width * M)));
             cx.setAttribute('x1', x(m)); cx.setAttribute('x2', x(m)); cx.hidden = false;
-            var act = (o.actual || []).filter(function (a) { return Math.abs(a.m - m) < 0.6; }).pop();
+            var act = (o.actual || []).filter(function (a) { return Math.abs(a.m - m) < 0.6; }).pop(), nf = (o.bench || []).filter(function (a) { return Math.abs(a.m - m) < 0.6; }).pop();
             tip.hidden = false;
-            tip.innerHTML = '<b>' + esc(m ? monthDate(o.start, m) + ' · month ' + m : 'Now') + '</b>' +
+            tip.innerHTML = '<b>' + esc(m ? monthDate(o.start, m) + ' · month ' + m : o.label0 || 'Now') + '</b>' +
                 '<div><i style="background:' + MED + '"></i>typical ' + esc(inr(b.p50[m])) + '</div>' +
                 '<div><i style="background:' + BAND + ';opacity:.5"></i>half between ' + esc(inr(b.p25[m])) + ' and ' + esc(inr(b.p75[m])) + '</div>' +
                 '<div><i style="background:' + BAND + ';opacity:.25"></i>1 in 20 below ' + esc(inr(b.p5[m])) + ', above ' + esc(inr(b.p95[m])) + '</div>' +
                 '<div><i class="dash" style="border-color:' + GOAL + '"></i>goal ' + esc(inr(goal(m))) + ' · ' + Math.round((sim.hit[m] || 0) * 100) + '% reached it by now</div>' +
-                (act ? '<div><i style="background:' + ACT + '"></i>yours ' + esc(inr(act.v)) + '</div>' : '');
+                (act ? '<div><i style="background:' + ACT + '"></i>yours ' + esc(inr(act.v)) + '</div>' : '') +
+                (nf ? '<div><i class="dash" style="border-color:#64748b"></i>the same money in Nifty ' + esc(inr(nf.v)) + '</div>' : '');
             var left = x(m) + 14; if (left > W - 250) left = x(m) - 254;
             tip.style.left = left + 'px'; tip.style.top = '18px';
         });
         rect.addEventListener('mouseleave', function () { cx.hidden = true; tip.hidden = true; });
     }
-    function legendHtml(actual) {
+    function legendHtml(actual, bench) {
         return '<span><i style="background:' + MED + '"></i>typical future</span><span><i style="background:' + BAND + ';opacity:.45"></i>half of the futures</span><span><i style="background:' + BAND + ';opacity:.2"></i>9 in 10</span>' +
-            '<span><i class="dash" style="border-color:' + GOAL + '"></i>your goal</span><span><i class="dash" style="border-color:#94a3b8"></i>what you put in</span>' + (actual ? '<span><i style="background:' + ACT + '"></i>your plan so far</span>' : '');
+            '<span><i class="dash" style="border-color:' + GOAL + '"></i>your goal</span><span><i class="dash" style="border-color:#94a3b8"></i>what you put in</span>' + (actual ? '<span><i style="background:' + ACT + '"></i>your plan so far</span>' : '') +
+            (bench ? '<span><i class="dash" style="border-color:#64748b"></i>the same money in Nifty</span>' : '');
     }
     function paintFan() {
         var box = el.querySelector('.pl-fanbox');
@@ -578,39 +711,175 @@ var ISPL = (function () {
         if (ex && ex.entry && S.entry !== 'pullback') return 'Now, or wait for ' + X.num(ex.entry) + ' (stretched)';
         return 'Now, near ' + X.num(p.price);
     }
+    function lockedIdx() { return (RES && RES.mix && RES.mix.locked) || {}; }
+    function defShare() { var R0 = P.RISK[RES.inp.risk] || P.RISK.balanced; return Math.round(R0.cap * 2 / 3 * 200) / 200; }
+    /** You set a stock's share (in %): it stays, the rest of the portfolio follows. */
+    function setLock(sym, v) {
+        if (!(v >= 0)) return;
+        S.locks[sym] = Math.min(100, v) / 100; save(); run(true);
+    }
+    function unlock(sym) { delete S.locks[sym]; save(); run(true); }
+    var NEXTF = null;
+    function focusKey() {
+        if (NEXTF) { var f = NEXTF; NEXTF = null; return f; }
+        var ae = document.activeElement;
+        if (!el || !ae || !el.contains(ae)) return null;
+        if (ae.getAttribute('data-wsym')) return '[data-wsym="' + ae.getAttribute('data-wsym') + '"]';
+        if (ae.getAttribute('data-ssec')) return '[data-ssec="' + ae.getAttribute('data-ssec') + '"]';
+        if (ae.classList.contains('pl-wcash')) return '.pl-wcash';
+        return null;
+    }
+    function refocus(sel) { var x = sel && el.querySelector(sel); if (x) { x.focus(); if (x.select) x.select(); } }
+    function wInput(cls, attr, v, title) { return '<input class="pl-in xs ' + cls + '" ' + attr + ' type="number" min="0" max="100" step="0.5" value="' + (v * 100).toFixed(1) + '" title="' + esc(title) + '">'; }
     function paintAlloc() {
         var box = el.querySelector('.pl-alloc');
         if (!box) return;
-        var cols = secColors(), w = RES.alloc.w, by = {}, ord = RES.orders, i = RES.inp;
+        var cols = secColors(), w = RES.alloc.w, base = RES.wBase || w, by = {}, ord = RES.orders, i = RES.inp, lk = lockedIdx(), nL = Object.keys(lk).length;
         RES.picks.forEach(function (p, k) { by[p.k] = (by[p.k] || 0) + w[k]; });
         var segs = Object.keys(by).sort(function (a, b) { return by[b] - by[a]; });
-        var cashW = 1 - w.reduce(function (a, v) { return a + v; }, 0);
+        var cashW = Math.max(0, RES.alloc.cash);
         var noF = RES.picks.filter(function (p) { return !p.hasF; });
-        box.innerHTML = '<div class="sx-h"><b>Where the money goes</b><span class="muted">' + RES.picks.length + ' stocks in ' + segs.length + ' sectors · ' + esc((P.RISK[i.risk] || P.RISK.balanced).n) + ' risk</span><span class="sp"></span>' +
-            (noF.length ? '<button class="btn sm pl-readf" title="Read their results (Screener.in) so the calls use earnings too"><i class="fas fa-file-invoice"></i> Read earnings of ' + noF.length + '</button>' : '') + '</div>' +
+        var cmp = '';
+        if (RES.baseSim) {
+            var d = RES.sim.pHit - RES.baseSim.pHit, c = +S.conf || 0.6, h1 = RES.sim.holdFor(c), h0 = RES.baseSim.holdFor(c);
+            cmp = '<div class="pl-mixcmp"><i class="fas fa-scale-balanced"></i><span><b>Your mix</b>: ' + Math.round(RES.sim.pHit * 100) + '% chance, stay ' + mShort(h1) + ', worst 1 in 20 ' + esc(inr(RES.sim.atH.p5)) +
+                ' · <b>the planner\'s mix</b>: ' + Math.round(RES.baseSim.pHit * 100) + '%, stay ' + mShort(h0) + ', worst 1 in 20 ' + esc(inr(RES.baseSim.atH.p5)) + '</span>' +
+                '<b class="' + (d > 0.005 ? 'up' : d < -0.005 ? 'down' : 'muted') + '">' + (Math.abs(d) < 0.005 ? 'same chance' : (d > 0 ? '+' : '−') + Math.round(Math.abs(d) * 100) + ' points') + '</b></div>';
+        }
+        var warn = (RES.mix ? RES.mix.notes.concat(RES.mix.warn || []) : []);
+        box.innerHTML = '<div class="sx-h"><b>Where the money goes</b><span class="muted">' + RES.picks.length + ' stocks in ' + segs.length + ' sector' + (segs.length === 1 ? '' : 's') + ' · ' + esc((P.RISK[i.risk] || P.RISK.balanced).n) + ' risk</span>' +
+            (nL ? '<span class="pl-yours"><i class="fas fa-lock"></i> your mix · ' + nL + ' share' + (nL === 1 ? '' : 's') + ' set by you</span>' : '<span class="pl-edithint"><i class="fas fa-pen"></i> type a share to change it — the rest follows</span>') + '<span class="sp"></span>' +
+            (nL ? '<button class="btn sm pl-resetmix" title="Forget the shares you set"><i class="fas fa-rotate-left"></i> The planner\'s mix</button>' : '') +
+            (noF.length ? '<button class="btn sm pl-readf" title="Read their results (Screener.in) so the calls use earnings too"><i class="fas fa-file-invoice"></i> Read earnings of ' + noF.length + '</button>' : '') + '</div>' + cmp +
             '<div class="pl-bar" role="img" aria-label="Share of the money per sector">' + segs.map(function (k) { var s = secInfo(k); return '<i style="width:' + (by[k] * 100).toFixed(2) + '%;background:' + cols[k] + '" title="' + esc((s ? s.n : k) + ' ' + pct(by[k], 0)) + '"></i>'; }).join('') +
             (cashW > 0.001 ? '<i style="width:' + (cashW * 100).toFixed(2) + '%;background:' + CASH + '" title="Cash ' + pct(cashW, 0) + '"></i>' : '') + '</div>' +
-            '<div class="pl-barleg">' + segs.map(function (k) { var s = secInfo(k); return '<span><i style="background:' + cols[k] + '"></i>' + esc(s ? s.n : k) + ' <b>' + pct(by[k], 0) + '</b> · ' + esc(inr(i.amount * by[k])) + '</span>'; }).join('') +
-            (cashW > 0.001 ? '<span><i style="background:' + CASH + '"></i>Cash <b>' + pct(cashW, 0) + '</b></span>' : '') + '</div>' +
-            '<div class="sx-scroll"><table class="sx-rt pl-tbl"><thead><tr><th>Stock</th><th>Sector</th><th>Call</th><th class="r">Share</th><th class="r">Amount</th><th class="r">Buy</th><th>How to buy</th><th class="r">Stop</th><th class="r">Target</th><th class="r" title="Expected growth a year (estimate) — hover a value for its parts">Growth / yr</th><th class="r" title="How much it swings in a year (two-year history)">Swings / yr</th><th></th></tr></thead><tbody>' +
+            '<div class="pl-barleg">' + segs.map(function (k) { var s = secInfo(k); return '<span><i style="background:' + cols[k] + '"></i>' + esc(s ? s.n : k) + ' ' + wInput('pl-sw', 'data-ssec="' + esc(k) + '"', by[k], 'This sector\'s share — its stocks keep their proportions, the other sectors follow') + '% · ' + esc(inr(i.amount * by[k])) + '</span>'; }).join('') +
+            '<span><i style="background:' + CASH + '"></i>Cash ' + wInput('pl-wcash', '', cashW, 'Keep this much in cash (0–50 %) — the stocks share the rest') + '%</span></div>' +
+            '<div class="sx-scroll"><table class="sx-rt pl-tbl"><thead><tr><th>Stock</th><th>Sector</th><th>Call</th><th class="r" title="Type a share to set it — the other stocks follow in the planner\'s proportions; the lock frees it again">Share <i class="fas fa-pen muted"></i></th><th class="r">Amount</th><th class="r">Buy</th><th>How to buy</th><th class="r" title="Sell if it closes below the stop · book part of the profit at the target">Stop · target</th><th class="r" title="Expected growth a year (estimate) — hover a value for its parts">Growth / yr</th><th class="r" title="How much it swings in a year (two-year history) · beta: how much it moves with the market (Nifty = 1)">Swings · beta</th><th></th></tr></thead><tbody>' +
             RES.picks.map(function (p, k) {
-                var o = ord.rows.filter(function (r) { return r.sym === p.sym; })[0], ex = RES.exits[k];
-                return '<tr data-sym="' + esc(p.sym) + '" data-k="' + esc(p.k) + '"><td><span class="pl-dot" style="background:' + cols[p.k] + '"></span><a href="#" class="pl-stk"><b>' + esc(p.n) + '</b></a> <span class="muted">' + esc(code(p.sym)) + '</span>' + (p.hasF ? '' : ' <i class="fas fa-chart-line muted" title="Price-based call — earnings not read yet"></i>') + '</td>' +
-                    '<td>' + esc(p.sn) + '</td><td>' + callChip(p.call) + ' <small class="muted">' + p.score + '</small></td><td class="r"><b>' + pct(w[k], 1) + '</b></td><td class="r">' + esc(inr(i.amount * w[k], true)) + '</td>' +
+                var o = ord.rows.filter(function (r) { return r.sym === p.sym; })[0], ex = RES.exits[k], isL = lk[k] != null, diff = Math.abs(w[k] - base[k]) > 0.0005;
+                var tag = p.booster ? ' <span class="pl-tag bst" title="High-growth booster you added"><i class="fas fa-bolt"></i> booster</span>' : p.added ? ' <span class="pl-tag add">added</span>' : '';
+                return '<tr data-sym="' + esc(p.sym) + '" data-k="' + esc(p.k) + '" class="' + (isL ? 'pl-locked' : '') + '"><td><span class="pl-dot" style="background:' + cols[p.k] + '"></span><a href="#" class="pl-stk"><b>' + esc(p.n) + '</b></a> <span class="muted">' + esc(code(p.sym)) + '</span>' + tag + (p.hasF ? '' : ' <i class="fas fa-chart-line muted" title="Price-based call — earnings not read yet"></i>') + '</td>' +
+                    '<td>' + esc(p.sn) + '</td><td>' + callChip(p.call) + ' <small class="muted">' + p.score + '</small></td>' +
+                    '<td class="r pl-wc"><span class="pl-wedit">' + wInput('pl-w', 'data-wsym="' + esc(p.sym) + '"', w[k], 'This stock\'s share of the money') + '<b>%</b>' +
+                    (isL ? '<button class="pl-lk" data-unlock="' + esc(p.sym) + '" title="You set this share — click to let the planner decide again"><i class="fas fa-lock"></i></button>' : '<span class="pl-lk off" title="The planner sets this share"><i class="fas fa-lock-open"></i></span>') + '</span>' +
+                    (diff ? '<small class="pl-wbase">planner ' + pct(base[k], 1) + '</small>' : '') + '</td><td class="r">' + esc(inr(i.amount * w[k], true)) + '</td>' +
                     '<td class="r">' + (o ? o.qty + ' × ' + X.num(o.price) : '—') + '</td><td class="pl-how">' + esc(howToBuy(p, k)) + '</td>' +
-                    '<td class="r">' + X.num(ex.stop) + ' <small class="muted">' + pct(ex.stop / p.price - 1, 0) + '</small></td><td class="r">' + (ex.target ? X.num(ex.target) + ' <small class="muted">' + pct(ex.target / p.price - 1, 0) + '</small>' : '—') + '</td>' +
-                    '<td class="r" title="' + esc(p.muParts.map(function (x) { return x.t + ': ' + pct(x.v, 1); }).join('\n')) + '">' + pct(p.mu, 1) + '</td><td class="r">' + pct(p.vol, 0) + '</td>' +
-                    '<td><a href="#" class="pl-x" title="Leave it out and plan again">✕</a></td></tr>';
-            }).join('') + '</tbody><tfoot><tr><td colspan="4"><b>Total</b></td><td class="r"><b>' + esc(inr(ord.invested)) + '</b></td><td colspan="7" class="muted">in shares at today\'s prices · ' + esc(inr(ord.cash)) + ' stays in cash' +
+                    '<td class="r pl-st2">' + X.num(ex.stop) + ' <small class="muted">' + pct(ex.stop / p.price - 1, 0) + '</small><br><span class="muted">' + (ex.target ? '→ ' + X.num(ex.target) + ' <small>+' + pct(ex.target / p.price - 1, 0) + '</small>' : 'no target') + '</span></td>' +
+                    '<td class="r" title="' + esc(p.muParts.map(function (x) { return x.t + ': ' + pct(x.v, 1); }).join('\n')) + '">' + pct(p.mu, 1) + '</td><td class="r">' + pct(p.vol, 0) + (p.beta != null ? ' <small class="muted">β' + p.beta.toFixed(2) + '</small>' : '') + '</td>' +
+                    '<td><a href="#" class="pl-x" title="' + (p.added ? 'Take it out again' : 'Leave it out and plan again') + '">✕</a></td></tr>';
+            }).join('') + '</tbody><tfoot><tr><td colspan="3"><b>Total</b></td><td class="r"><b>' + pct(1 - cashW, 1) + '</b></td><td class="r"><b>' + esc(inr(ord.invested)) + '</b></td><td colspan="6" class="muted">in shares at today\'s prices · ' + esc(inr(ord.cash)) + ' stays in cash' +
             (i.monthly ? ' · each month put ' + esc(inr(i.monthly)) + ' in the same shares' : '') + '</td></tr></tfoot></table></div>' +
+            (warn.length ? '<ul class="pl-notes pl-warn">' + warn.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>' : '') +
             (RES.alloc.notes.length || RES.pk.notes.length ? '<ul class="pl-notes">' + RES.pk.notes.concat(RES.alloc.notes).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>' : '');
         each(box, '.pl-stk', function (a) { a.onclick = function (e) { e.preventDefault(); var tr = a.closest('tr'); ISXR.openStock(tr.getAttribute('data-sym'), tr.getAttribute('data-k')); }; });
-        each(box, '.pl-x', function (a) { a.onclick = function (e) { e.preventDefault(); var s = a.closest('tr').getAttribute('data-sym'); if (S.exclude.indexOf(s) < 0) S.exclude.push(s); if (S.mode === 'stocks') S.stocks = S.stocks.filter(function (x) { return x !== s; }); save(); syncForm(); run(); }; });
+        each(box, '.pl-x', function (a) { a.onclick = function (e) { e.preventDefault(); removeStock(a.closest('tr').getAttribute('data-sym')); }; });
+        var ws = Array.prototype.slice.call(box.querySelectorAll('.pl-w'));
+        ws.forEach(function (inp, k) {
+            inp.onchange = function () { setLock(inp.getAttribute('data-wsym'), +inp.value); };
+            inp.onkeydown = function (e) {
+                if (e.key === 'Enter') { e.preventDefault(); inp.onchange(); inp.onchange = null; }
+                else if (e.key === 'Tab') { var nx = ws[k + (e.shiftKey ? -1 : 1)]; if (nx) { e.preventDefault(); NEXTF = '[data-wsym="' + nx.getAttribute('data-wsym') + '"]'; if (+inp.value !== +(RES.alloc.w[k] * 100).toFixed(1)) inp.onchange(); else { NEXTF = null; nx.focus(); nx.select(); } } }
+            };
+        });
+        each(box, '[data-unlock]', function (b) { b.onclick = function () { unlock(b.getAttribute('data-unlock')); }; });
+        each(box, '.pl-sw', function (inp) {
+            inp.onkeydown = function (e) { if (e.key === 'Enter') inp.blur(); };
+            inp.onchange = function () {
+                var v = +inp.value; if (!(v >= 0)) return;
+                var k = inp.getAttribute('data-ssec'), ls = P.sectorLocks(RES.alloc.w, RES.picks.map(function (p) { return p.k; }), k, Math.min(100, v) / 100);
+                Object.keys(ls).forEach(function (ix) { S.locks[RES.picks[+ix].sym] = Math.round(ls[ix] * 1e6) / 1e6; });
+                save(); run(true);
+            };
+        });
+        var wc = box.querySelector('.pl-wcash');
+        wc.onkeydown = function (e) { if (e.key === 'Enter') wc.blur(); };
+        wc.onchange = function () { var v = +wc.value; if (!(v >= 0 && v <= 50)) { C.toast('Cash: between 0 and 50 %', 'err'); wc.value = (cashW * 100).toFixed(1); return; } S.cash = String(v); save(); syncForm(); run(true); };
+        var rm = box.querySelector('.pl-resetmix'); if (rm) rm.onclick = function () { S.locks = {}; save(); run(); };
         var rf = box.querySelector('.pl-readf');
         if (rf) rf.onclick = function () {
             rf.disabled = true; rf.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Reading…';
             ISXR.readFunds(noF.map(function (p) { return p.sym; })).then(function () { DATA = null; run(); });
         };
+    }
+    /** ✕ on a stock: one you added goes away again; one the planner chose is left out. */
+    function removeStock(s) {
+        delete S.locks[s];
+        if (S.add.indexOf(s) >= 0) { S.add = S.add.filter(function (x) { return x !== s; }); delete S.boost[s]; }
+        else if (S.exclude.indexOf(s) < 0) S.exclude.push(s);
+        if (S.mode === 'stocks') S.stocks = S.stocks.filter(function (x) { return x !== s; });
+        save(); syncForm(); run();
+    }
+
+    // ─────────────── boosters: faster growth for the short term ───────────────
+    function boostRow(label, sim, base, share) {
+        var c = +S.conf || 0.6, d = sim.pHit - base.pHit, hf = sim.holdFor(c);
+        return '<tr' + (share == null ? ' class="pl-base"' : '') + '><td>' + label + '</td><td class="r"><b>' + Math.round(sim.pHit * 100) + '%</b>' + (share != null ? ' <small class="' + (d > 0.005 ? 'up' : d < -0.005 ? 'down' : 'muted') + '">' + (Math.abs(d) < 0.005 ? '' : (d > 0 ? '+' : '−') + Math.round(Math.abs(d) * 100)) + '</small>' : '') + '</td>' +
+            '<td class="r">' + (hf ? mShort(hf) : '> ' + mShort(sim.M)) + '</td><td class="r">' + esc(inr(sim.atH.profit.p50)) + '</td><td class="r">' + esc(inr(sim.atH.p5)) + '</td><td class="r">' + pct(sim.dd.med, 0) + '</td><td class="r">' + Math.round(sim.pLoss * 100) + '%</td>' +
+            '<td>' + (share != null ? '<a href="#" data-bsl="' + share + '">Use</a>' : '') + '</td></tr>';
+    }
+    function paintBoost() {
+        var box = el && el.querySelector('.pl-boost');
+        if (!box || !RES || RES.empty) return;
+        var B = RES.boost || [], s0 = RES.sim;
+        if (!B.length) {
+            box.innerHTML = '<div class="sx-h"><b><i class="fas fa-bolt"></i> Speed it up</b><span class="muted">high-growth, high-beta stocks</span></div><p class="muted">No stock outside the plan has a buy call and either moves more than the market (beta above 1.1) or is expected to grow faster than this plan (' + pct(RES.port.mu, 0) + ' a year) — nothing to add today.</p>';
+            return;
+        }
+        var names = BP && BP.top ? BP.top.map(function (b) { return b.n; }).join(', ') : '';
+        box.innerHTML = '<div class="sx-h"><b><i class="fas fa-bolt"></i> Speed it up — high-growth, high-beta stocks</b><span class="muted">a booster for the short term</span></div>' +
+            '<p class="pl-bnote">Stocks with a buy call that move more than the market (beta above 1.1) or are expected to grow faster than your plan (<b>' + pct(RES.port.mu, 1) + '</b> a year). In a rising market they bring the goal closer; in a falling one they fall harder — the table shows both sides, simulated with the same futures as your plan.</p>' +
+            (BP ? '<div class="pl-bsl"><i class="fas fa-bolt"></i> A booster share = <b>' + esc(names) + '</b> <span class="muted">(the strongest, from different sectors) — the rest of the plan shrinks to make room</span></div>' +
+                '<div class="sx-scroll"><table class="sx-rt pl-btbl"><thead><tr><th>Booster share</th><th class="r">Chance by the date</th><th class="r">Stay invested</th><th class="r">Typical profit</th><th class="r">Worst 1 in 20</th><th class="r">Typical fall</th><th class="r">Chance of a loss</th><th></th></tr></thead><tbody>' +
+                boostRow('<b>Your plan</b>', s0, s0, null) +
+                BP.rows.map(function (r) {
+                    var lb = '<b>' + pct(r.share, 0) + '</b> in the three boosters';
+                    if (!r.res) return '<tr><td>' + lb + '</td><td colspan="7" class="muted">' + (r.err ? esc(r.err) : '<i class="fas fa-circle-notch fa-spin"></i> simulating…') + '</td></tr>';
+                    if (r.res.empty) return '<tr><td>' + lb + '</td><td colspan="7" class="muted">no stocks pass the rules</td></tr>';
+                    return boostRow(lb, r.res.sim, s0, r.share);
+                }).join('') + '</tbody></table></div>' : '') +
+            '<div class="sx-scroll"><table class="sx-rt pl-btbl2"><thead><tr><th>Stock</th><th>Kind</th><th>Sector</th><th>Call</th><th class="r" title="How much it moves with the market (Nifty = 1)">Beta</th><th class="r">Growth / yr</th><th class="r">3 months</th><th class="r">Swings / yr</th><th></th></tr></thead><tbody>' +
+            B.map(function (b) {
+                var x = b.swap >= 0 ? RES.picks[b.swap] : null;
+                return '<tr data-sym="' + esc(b.sym) + '" data-k="' + esc(b.k) + '"><td><a href="#" class="pl-bstk"><b>' + esc(b.n) + '</b></a> <span class="muted">' + esc(code(b.sym)) + '</span></td>' +
+                    '<td><span class="pl-kind k-' + b.kind + '" title="' + esc(b.why.map(function (q) { return q.t; }).join('\n')) + '">' + esc({ both: 'high beta + growth', beta: 'high beta', growth: 'high growth' }[b.kind] || b.kind) + '</span></td><td>' + esc(b.sn) + '</td><td>' + callChip(b.call) + ' <small class="muted">' + b.score + '</small></td>' +
+                    '<td class="r"><b>' + b.beta.toFixed(2) + '</b></td><td class="r" title="' + esc(b.muParts.map(function (q) { return q.t + ': ' + pct(q.v, 1); }).join('\n')) + '">' + pct(b.mu, 1) + '</td>' +
+                    '<td class="r ' + (b.ret3 > 0 ? 'up' : b.ret3 < 0 ? 'down' : '') + '">' + (b.ret3 != null ? pct(b.ret3, 0) : '—') + '</td><td class="r">' + pct(b.vol, 0) + '</td>' +
+                    '<td class="pl-bact"><button class="btn sm" data-badd="' + esc(b.sym) + '" title="Add it with ' + pct(defShare(), 1) + ' of the money — the rest of the plan follows"><i class="fas fa-plus"></i> Add</button>' +
+                    (x ? '<button class="btn sm" data-bswap="' + esc(b.sym) + '" title="Swap it in for ' + esc(x.n) + ' (' + pct(x.mu, 0) + ' a year expected), with the same share"><i class="fas fa-right-left"></i> for ' + esc(x.n) + '</button>' : '') + '</td></tr>';
+            }).join('') + '</tbody></table></div>' +
+            '<p class="muted pl-bfoot">Beta = how much a stock has moved with Nifty over two years (1.4 = about 1.4 % for every 1 % of the market). A booster is for the short term: review it at every rebalance, and keep its share small.</p>';
+        each(box, '.pl-bstk', function (a) { a.onclick = function (e) { e.preventDefault(); var tr = a.closest('tr'); ISXR.openStock(tr.getAttribute('data-sym'), tr.getAttribute('data-k')); }; });
+        each(box, '[data-bsl]', function (a) {
+            a.onclick = function (e) {
+                e.preventDefault();
+                var ni = boostInp(RES.inp, BP.top, +a.getAttribute('data-bsl'));
+                S.add = ni.add; S.boost = ni.boost; S.locks = ni.locks; save(); run();
+                C.toast(pct(+a.getAttribute('data-bsl'), 0) + ' in ' + BP.top.map(function (b) { return b.n; }).join(', ') + ' — the rest of the plan follows', 'ok');
+            };
+        });
+        each(box, '[data-badd]', function (b) {
+            b.onclick = function () {
+                var s = b.getAttribute('data-badd');
+                if (S.add.indexOf(s) < 0) S.add.push(s);
+                S.boost[s] = 1; S.locks[s] = defShare(); S.exclude = S.exclude.filter(function (x) { return x !== s; });
+                save(); run(); C.toast('Added with ' + pct(defShare(), 1) + ' — change its share in the table', 'ok');
+            };
+        });
+        each(box, '[data-bswap]', function (b) {
+            b.onclick = function () {
+                var s = b.getAttribute('data-bswap'), bb = RES.boost.filter(function (q) { return q.sym === s; })[0], x = bb && RES.picks[bb.swap];
+                if (!x) return;
+                var share = RES.alloc.w[bb.swap];
+                delete S.locks[x.sym];
+                if (S.add.indexOf(x.sym) >= 0) { S.add = S.add.filter(function (q) { return q !== x.sym; }); delete S.boost[x.sym]; }
+                else if (S.exclude.indexOf(x.sym) < 0) S.exclude.push(x.sym);
+                if (S.mode === 'stocks') S.stocks = S.stocks.filter(function (q) { return q !== x.sym; });
+                if (S.add.indexOf(s) < 0) S.add.push(s);
+                S.boost[s] = 1; S.locks[s] = Math.round(share * 1e6) / 1e6;
+                save(); syncForm(); run(); C.toast(bb.n + ' in for ' + x.n + ' with the same share (' + pct(share, 1) + ')', 'ok');
+            };
+        });
     }
     function paintWhy() {
         var box = el.querySelector('.pl-why');
@@ -622,7 +891,7 @@ var ISPL = (function () {
             return '<div class="pl-sr' + (on ? '' : ' off') + '"><div class="pl-srh">' + (on ? '<span class="pl-dot" style="background:' + cols[s.k] + '"></span>' : '') + '<b>' + esc(s.n) + '</b><span class="pl-str" title="Strength now: growth score, the sector\'s earnings call, its movement, the season">' + (s.strength == null ? '—' : s.strength) + '</span>' +
                 (info && info.callN ? '<span class="muted">' + esc(info.callN) + '</span>' : '') + '</div><div class="pl-srw">' + s.why.map(function (w) { return '<span class="g' + (w.g > 0 ? 1 : w.g < 0 ? -1 : 0) + '">' + esc(w.t) + '</span>'; }).join('') + '</div></div>';
         }
-        box.innerHTML = '<div class="sx-h"><b>' + (RES.inp.mode === 'auto' ? 'Why these sectors' : 'Your sectors') + '</b></div>' + ranked.filter(function (s) { return chosen.indexOf(s.k) >= 0; }).map(function (s) { return secRow(s, true); }).join('') +
+        box.innerHTML = '<div class="sx-h"><b>' + ({ auto: 'Why these sectors', one: 'Your sector', sectors: 'Your sectors', all: 'Every sector with a buy call', stocks: 'The sectors of your stocks' }[RES.inp.mode] || 'The sectors') + '</b></div>' + ranked.filter(function (s) { return chosen.indexOf(s.k) >= 0; }).map(function (s) { return secRow(s, true); }).join('') +
             (RES.inp.mode === 'auto' && others.length ? '<div class="sx-h pl-sub2"><b>Next in line</b><span class="muted">not chosen this time</span></div>' + others.map(function (s) { return secRow(s, false); }).join('') : '') +
             (RES.pk.skipped.length ? '<details class="pl-skip"><summary>' + RES.pk.skipped.length + ' stocks left out by the rules</summary><ul>' + RES.pk.skipped.slice(0, 30).map(function (x) { return '<li><b>' + esc(x.n) + '</b> — ' + esc(x.why) + '</li>'; }).join('') + '</ul></details>' : '');
     }
@@ -729,141 +998,476 @@ var ISPL = (function () {
         }).catch(function (e) { clearInterval(tm); box.innerHTML = '<div class="ai-err"><i class="fas fa-triangle-exclamation"></i> ' + esc(e.message) + '</div>'; });
     }
 
-    // ─────────────── saved plans: kept on this PC, tracked ───────────────
+    // ─────────────── saved plans: paper trading or real money, locked once the buy is confirmed ───────────────
+    /*
+     * A saved plan keeps the plan as it was made (inputs, futures, the stocks with their shares and exit levels). Until it is bought it is
+     * PLANNED and shows what it would be worth. "Paper buy" (at the last close) or "I bought them" (at your prices) confirms the buy: the plan
+     * is then LOCKED — its stocks, shares, prices and futures are fixed and nothing can be edited. From then on only trades change it, and
+     * every trade is kept in its book (p.trades): sell a stock, add money, rebalance (back to the plan's mix, or to today's calls), sell all
+     * and close. The book gives the value every day, the profit booked, the tax estimate, the drift from the mix and the same money in Nifty.
+     */
     function loadSaved() {
         return DB.select('w2_sx_plans', {}, null, { col: 'created_at', desc: true }).then(function (rows) {
             SAVED = rows.map(function (x) { return { id: x.plan_id, name: x.name, created: +x.created_at || 0, status: x.status || 'PLANNED', p: json(x.plan_json, null) }; }).filter(function (x) { return x.p; });
+            SAVED.forEach(migrate);
             savedLoaded = true;
         }, function () { savedLoaded = true; });
+    }
+    /** Plans saved before the trade book: a bought plan becomes a locked real-money plan whose buys (and sales) are its first trades. */
+    function migrate(pl) {
+        var p = pl.p;
+        if (!p.mix) { p.mix = {}; (p.holdings || []).forEach(function (h) { if (h.w > 0) p.mix[h.sym] = h.w; }); }
+        if (p.share == null) p.share = Object.keys(p.mix).reduce(function (a, k) { return a + p.mix[k]; }, 0);
+        if (pl.status === 'PLANNED' || p.trades) return;
+        var day = p.boughtDay != null ? p.boughtDay : p.start, tr = [{ day: day, side: 'DEPOSIT', amount: p.amount, why: 'Start' }];
+        (p.holdings || []).forEach(function (h) { if (h.qty > 0) tr.push({ day: day, side: 'BUY', sym: h.sym, n: h.n, k: h.k, qty: h.qty, price: h.buy || h.price, cost: 0, why: 'Plan buy' }); });
+        (p.holdings || []).forEach(function (h) { if (h.sold && h.qty > 0) tr.push({ day: h.soldDay != null ? h.soldDay : day, side: 'SELL', sym: h.sym, n: h.n, k: h.k, qty: h.qty, price: h.sold, cost: 0, why: 'Sold by you' }); });
+        p.trades = tr; p.kind = 'real'; p.locked = { at: pl.created, day: day, migrated: true };
     }
     function persistPlan(pl) {
         return DB.put('w2_sx_plans', { plan_id: pl.id }, [{ plan_id: pl.id, name: pl.name, created_at: String(pl.created), start_day: String(pl.p.start), status: pl.status, plan_json: JSON.stringify(pl.p), saved_at: new Date().toISOString(), by_user: C.user() || '' }])
             .then(null, function (e) { C.toast('Not kept on this PC: ' + e.message, 'err'); });
     }
     function paintSavedN() { var n = el && el.querySelector('.pl-savedn'); if (n) n.textContent = SAVED.length ? '(' + SAVED.length + ')' : ''; }
+    /** A saved plan made from the plan on screen (not stored yet). */
+    function planFromRes(name) {
+        var i = RES.inp, s = RES.sim, hf = holdFor(), def = inr(i.amount) + ' → +' + inr(i.target) + ' in ' + P.months(RES.need.n) + ' · ' + (P.RISK[i.risk] || {}).n;
+        var mix = {}; RES.picks.forEach(function (p, k) { if (RES.alloc.w[k] > 0) mix[p.sym] = RES.alloc.w[k]; });
+        return { id: 'pl' + Date.now().toString(36), name: name || def, created: Date.now(), status: 'PLANNED',
+            p: { inp: RES.inp, start: RES.start, need: RES.need, verdict: RES.verdict.k, pHit: s.pHit, holdFor: hf, conf: +S.conf || 0.6, M: s.M, H: s.H,
+                bands: s.bands, hit: s.hit, invested: s.invested, amount: i.amount, monthly: i.monthly, target: i.target, goalAdd: goalValue() - RES.need.invested, mkt: RES.mkt.k, cash: RES.orders.cash,
+                mix: mix, share: 1 - RES.alloc.cash, rev: 0,
+                holdings: RES.picks.map(function (p, k) { var o = RES.orders.rows.filter(function (r) { return r.sym === p.sym; })[0]; return { sym: p.sym, n: p.n, k: p.k, sn: p.sn, w: RES.alloc.w[k], qty: o ? o.qty : 0, price: p.price, buy: p.price, exit: RES.exits[k], call0: p.call.k, booster: !!p.booster }; }).filter(function (h) { return h.w > 0; }) } };
+    }
+    /** The plan's mix {sym: share} (p.target is the profit goal in rupees). */
+    function mixOf(p) { return p.mix || {}; }
     function savePlanDialog() {
         if (!RES || RES.empty) return;
-        var i = RES.inp, def = inr(i.amount) + ' → +' + inr(i.target) + ' in ' + P.months(RES.need.n) + ' · ' + (P.RISK[i.risk] || {}).n;
+        var pl0 = planFromRes();
         C.modal({
-            title: 'Save & track this plan', html: '<label class="pl-l">Name<input class="pl-in pl-nm" value="' + esc(def) + '"></label><label class="pl-chk"><input type="checkbox" class="pl-bought"> I have bought these shares today at these prices</label>' +
-                '<p class="muted">The plan is kept on this PC with its futures, so you can see later whether you are ahead of it or behind, and which stocks to sell.</p>',
+            title: 'Save & track this plan', html: '<label class="pl-l">Name<input class="pl-in pl-nm" value="' + esc(pl0.name) + '"></label>' +
+                '<label class="pl-chk"><input type="checkbox" class="pl-bought"> I have bought these shares for real — enter what I paid (the plan is then locked)</label>' +
+                '<p class="muted">Saved as a plan, it shows what it would be worth if you had bought it today. Buy it on paper or for real from My plans whenever you are ready.</p>',
             buttons: [{ label: 'Cancel' }, {
                 label: 'Save', kind: 'primary', click: function (close, back) {
-                    var b = back.querySelector('.pl-bought').checked, s = RES.sim, hf = holdFor();
-                    var pl = { id: 'pl' + Date.now().toString(36), name: back.querySelector('.pl-nm').value.trim() || def, created: Date.now(), status: b ? 'ACTIVE' : 'PLANNED',
-                        p: { inp: RES.inp, start: RES.start, need: RES.need, verdict: RES.verdict.k, pHit: s.pHit, holdFor: hf, conf: +S.conf || 0.6, M: s.M, H: s.H,
-                            bands: s.bands, hit: s.hit, invested: s.invested, amount: i.amount, monthly: i.monthly, target: i.target, goalAdd: goalValue() - RES.need.invested, mkt: RES.mkt.k, cash: RES.orders.cash,
-                            holdings: RES.picks.map(function (p, k) { var o = RES.orders.rows.filter(function (r) { return r.sym === p.sym; })[0]; return { sym: p.sym, n: p.n, k: p.k, sn: p.sn, w: RES.alloc.w[k], qty: o ? o.qty : 0, price: p.price, buy: p.price, exit: RES.exits[k], call0: p.call.k }; }) } };
-                    SAVED.unshift(pl); paintSavedN();
-                    persistPlan(pl).then(function () { C.toast('Saved — open it from My plans', 'ok'); });
+                    var pl = planFromRes(back.querySelector('.pl-nm').value.trim());
+                    if (back.querySelector('.pl-bought').checked) { setTimeout(function () { confirmBuy(pl, 'real', true); }, 0); return; }
+                    addPlan(pl).then(function () { C.toast('Saved — open it from My plans', 'ok'); });
                 }
             }]
         });
     }
+    function addPlan(pl) { SAVED.unshift(pl); paintSavedN(); return persistPlan(pl); }
+    /** Paper trade the plan on screen: the buy dialog straight away; the plan is saved, locked, when you confirm. */
+    function paperFromPlan() {
+        if (!RES || RES.empty) return;
+        confirmBuy(planFromRes(), 'paper', true);
+    }
+
+    // ── prices for the book ──
+    var PIDX = {}, PIDXK = '';
+    function pxIndex(sym) {
+        var D = data(); if (!D || !D.ready) return null;
+        if (PIDXK !== D.key) { PIDX = {}; PIDXK = D.key; }
+        if (PIDX[sym]) return PIDX[sym];
+        var x = D.H[sym]; if (!x || !x.s) return null;
+        var o = {}; x.s.d.forEach(function (d, k) { o[d] = x.s.c[k]; });
+        return (PIDX[sym] = o);
+    }
     function priceNow(sym) { var D = data(), h = D && D.H && D.H[sym]; return h && h.s && h.s.c.length ? h.s.c[h.s.c.length - 1] : null; }
-    /** The plan's value every trading day since it started (closes kept by the Sectors tab). */
-    function actualPath(p) {
-        var D = data(); if (!D || !D.ready) return [];
-        var out = [], days = D.cal.days, idx = {};
-        p.holdings.forEach(function (h) { var x = D.H[h.sym]; if (x && x.s) { var o = {}; x.s.d.forEach(function (d, k) { o[d] = x.s.c[k]; }); idx[h.sym] = o; } });
-        var last = {};
+    function highSince(sym, start) { var D = data(), x = D && D.H && D.H[sym], hi = 0; if (x && x.s) x.s.d.forEach(function (d, k) { if (d >= start) hi = Math.max(hi, x.s.c[k]); }); return hi; }
+    function replayOf(p) {
+        var D = data(); if (!D || !D.ready || !p.trades) return [];
+        var days = D.cal.days;
+        return P.replay(p.trades, days, function (sym, i) { var o = pxIndex(sym); return o && o[days[i]] != null ? o[days[i]] : null; }, function (i) { return D.cal.bench[i]; });
+    }
+    function metaOf(p, sym) {
+        var h = (p.holdings || []).filter(function (x) { return x.sym === sym; })[0], c = candOf(sym), m = (p.meta || {})[sym];
+        return { sym: sym, n: (h && h.n) || (m && m.n) || (c && c.n) || code(sym), k: (h && h.k) || (m && m.k) || (c && c.k), sn: (h && h.sn) || (m && m.sn) || (c && c.sn) || '', exit: (p.exits && p.exits[sym]) || (h && h.exit) || null };
+    }
+    function bookOf(p) { return P.book(p.trades || [], taxSet()); }
+    function nowPrices(p, b) { var o = {}; Object.keys(b.pos).concat(Object.keys(mixOf(p))).forEach(function (s) { var v = priceNow(s); if (v != null) o[s] = v; }); return o; }
+    /** The mix the plan rebalances to: the shares at the buy, scaled back up to the part in shares when a stock was taken out. */
+    function targetOf(p) {
+        var m = mixOf(p), t = {}, sm = 0;
+        Object.keys(m).forEach(function (s) { if (m[s] > 0) sm += m[s]; });
+        var share = p.share || sm;
+        Object.keys(m).forEach(function (s) { if (m[s] > 0) t[s] = sm > 0 ? m[s] / sm * share : 0; });
+        return t;
+    }
+    /** The value now, the profit, the plan's band, the signals — from the book when the plan was bought, else "if bought". */
+    function trackOf(pl) {
+        var p = pl.p, now = {}, high = {}, extra = {};
+        if (!p.trades) {
+            p.holdings.forEach(function (h) {
+                now[h.sym] = priceNow(h.sym); high[h.sym] = highSince(h.sym, p.start);
+                var c = candOf(h.sym), s = c && secInfo(c.k); extra[h.sym] = { tone: c ? c.tone : null, secDir: s ? s.dir : null };
+            });
+            return P.track(p, now, high, today(), extra);
+        }
+        var b = bookOf(p), px = nowPrices(p, b), holdings = [];
+        Object.keys(b.pos).forEach(function (sym) {
+            var q = b.pos[sym]; if (!(q.qty > 0)) return;
+            var m = metaOf(p, sym), c = candOf(sym), s = c && secInfo(c.k);
+            now[sym] = px[sym]; high[sym] = highSince(sym, q.first);
+            extra[sym] = { tone: c ? c.tone : null, secDir: s ? s.dir : null };
+            holdings.push({ sym: sym, n: m.n, qty: q.qty, buy: q.avg, exit: m.exit });
+        });
+        var tg = targetOf(p), dr = P.drift(b, px, tg);
+        var t = P.track(Object.assign({}, p, { holdings: holdings, cash: b.cash, deposits: b.deposits, realizedBook: b.realized, drift: pl.status === 'ACTIVE' ? dr.max : null,
+            lastRebal: pl.status === 'ACTIVE' ? (b.lastRebal != null ? b.lastRebal : b.start) : null, topups: pl.status === 'ACTIVE' ? b.topups : null }), now, high, today(), extra);
+        t.book = b; t.drift = dr; t.px = px; t.target = tg;
+        var rp = replayOf(p), last = rp.length ? rp[rp.length - 1] : null;
+        t.nifty = last && last.nifty != null ? last.nifty : null;
+        if (pl.status === 'CLOSED') t.signals = [];
+        return t;
+    }
+    /** The plan's value every trading day since it started (the book replayed, or the planned shares when not bought), and Nifty's. */
+    function paths(p) {
+        var D = data(); if (!D || !D.ready) return { actual: [], bench: [] };
+        if (p.trades) {
+            var rp = replayOf(p).filter(function (x) { return x.day >= p.start; });
+            return { actual: rp.filter(function (x) { return x.v != null; }).map(function (x) { return { m: (x.day - p.start) / 30.4375, v: x.v }; }),
+                bench: rp.filter(function (x) { return x.nifty != null; }).map(function (x) { return { m: (x.day - p.start) / 30.4375, v: x.nifty }; }) };
+        }
+        var out = [], days = D.cal.days, last = {};
         days.forEach(function (d) {
             if (d < p.start) return;
             var v = p.cash || 0, ok = true;
             p.holdings.forEach(function (h) {
-                var c = idx[h.sym] && idx[h.sym][d];
+                var o = pxIndex(h.sym), c = o && o[d];
                 if (c != null) last[h.sym] = c;
-                if (h.sold && h.soldDay != null && d >= h.soldDay) { v += h.qty * h.sold; return; }
                 if (last[h.sym] == null) { ok = false; return; }
                 v += h.qty * last[h.sym];
             });
             if (ok) out.push({ m: (d - p.start) / 30.4375, v: v });
         });
-        return out;
+        return { actual: out, bench: [] };
     }
-    function highSince(sym, start) { var D = data(), x = D && D.H && D.H[sym], hi = 0; if (x && x.s) x.s.d.forEach(function (d, k) { if (d >= start) hi = Math.max(hi, x.s.c[k]); }); return hi; }
-    function trackOf(pl) {
-        var p = pl.p, now = {}, high = {}, extra = {};
-        p.holdings.forEach(function (h) {
-            now[h.sym] = priceNow(h.sym); high[h.sym] = highSince(h.sym, pl.status === 'ACTIVE' && p.boughtDay != null ? p.boughtDay : p.start);
-            var c = candOf(h.sym), s = c && secInfo(c.k); extra[h.sym] = { tone: c ? c.tone : null, secDir: s ? s.dir : null };
+
+    // ── confirming the buy: paper (the last close) or real (your prices) — the plan is locked ──
+    function confirmBuy(pl, kind, isNew) {
+        var p = pl.p, paper = kind === 'paper', day = today(), mix = mixOf(p);
+        var rows = p.holdings.map(function (h) {
+            var px = priceNow(h.sym) || h.price, w = mix[h.sym] != null ? mix[h.sym] : h.w;
+            return { sym: h.sym, n: h.n, k: h.k, w: w, price: px, qty: px > 0 ? Math.floor(p.amount * w / px) : 0 };
         });
-        return P.track(p, now, high, today(), extra);
+        function tableHtml() {
+            return '<table class="sx-rt pl-btab"><thead><tr><th>Stock</th><th class="r">Share</th><th class="r">Shares</th><th class="r">Price</th><th class="r">Value</th></tr></thead><tbody>' +
+                rows.map(function (r, k) {
+                    return '<tr><td><b>' + esc(r.n) + '</b> <span class="muted">' + esc(code(r.sym)) + '</span></td><td class="r">' + pct(r.w, 1) + '</td>' +
+                        '<td class="r">' + (paper ? r.qty : '<input class="pl-in xs" data-bq="' + k + '" type="number" min="0" value="' + r.qty + '">') + '</td>' +
+                        '<td class="r">' + (paper ? X.num(r.price) : '<input class="pl-in xs" data-bp="' + k + '" type="number" min="0" step="0.05" value="' + r.price.toFixed(2) + '">') + '</td>' +
+                        '<td class="r" data-bv="' + k + '">' + esc(inr(r.qty * r.price, true)) + '</td></tr>';
+                }).join('') + '</tbody><tfoot><tr><td colspan="4"><b>In shares</b> <span class="muted">+ costs ' + S.tax.cost + '%</span></td><td class="r pl-btot"></td></tr></tfoot></table>';
+        }
+        function totals(back) {
+            var tr = P.buyTrades(p.amount, rows, day, taxSet(), 'Plan buy'), b = P.book(tr, taxSet()), inv = 0, cost = 0;
+            tr.forEach(function (x) { if (x.side === 'BUY') { inv += x.qty * x.price; cost += x.cost; } });
+            back.querySelector('.pl-btot').innerHTML = '<b>' + esc(inr(inv, true)) + '</b>';
+            back.querySelector('.pl-bsum').innerHTML = 'Money in <b>' + esc(inr(p.amount, true)) + '</b> · shares <b>' + esc(inr(inv, true)) + '</b> · costs ' + esc(inr(cost, true)) + ' · cash left <b>' + esc(inr(b.cash, true)) + '</b>' +
+                (tr.some(function (x, i) { return x.side === 'BUY' && x.qty < (rows.filter(function (r) { return r.sym === x.sym; })[0] || {}).qty; }) ? ' <span class="pl-bad">— a share or two less so the costs fit</span>' : '');
+            return tr;
+        }
+        C.modal({
+            title: paper ? 'Paper trade — buy at the last close' : 'I bought them — enter what you paid', wide: true,
+            html: (isNew ? '<label class="pl-l">Name<input class="pl-in pl-nm" value="' + esc(pl.name) + '"></label>' : '') +
+                '<p class="pl-lockinfo"><i class="fas fa-lock"></i> ' + (paper ? 'Paper money: every stock is bought at its close of <b>' + esc(dayDate(day)) + '</b>, costs included.' : 'Enter the shares and prices you really paid.') +
+                ' Confirming <b>locks the plan</b>: its stocks, shares and prices are fixed, nothing can be edited. From then on only trades change it — sell, add money, rebalance, close — and each one is recorded.</p>' +
+                '<div class="sx-scroll">' + tableHtml() + '</div><div class="pl-bsum"></div>' +
+                (p.monthly ? '<p class="muted">Your plan adds ' + esc(inr(p.monthly)) + ' a month — My plans reminds you each month (Add money).</p>' : ''),
+            onOpen: function (back) {
+                totals(back);
+                each(back, '[data-bq],[data-bp]', function (inp) {
+                    inp.oninput = function () {
+                        var k = +(inp.getAttribute('data-bq') || inp.getAttribute('data-bp')), v = +inp.value;
+                        if (!(v >= 0)) return;
+                        if (inp.hasAttribute('data-bq')) rows[k].qty = Math.floor(v); else rows[k].price = v;
+                        back.querySelector('[data-bv="' + k + '"]').textContent = inr(rows[k].qty * rows[k].price, true);
+                        totals(back);
+                    };
+                });
+            },
+            buttons: [{ label: 'Cancel' }, {
+                label: '<i class="fas fa-lock"></i> ' + (paper ? 'Confirm paper buy &amp; lock' : 'Confirm &amp; lock'), kind: 'primary', click: function (close, back) {
+                    var tr = totals(back);
+                    if (!tr.some(function (x) { return x.side === 'BUY'; })) { C.toast('Nothing to buy — check the shares', 'err'); return false; }
+                    var nm = back.querySelector('.pl-nm'); if (nm && nm.value.trim()) pl.name = nm.value.trim();
+                                p.trades = tr; p.kind = kind; p.start = day; p.boughtDay = day;
+                    p.locked = { at: Date.now(), day: day, by: C.user() || '' };
+                    p.meta = {}; rows.forEach(function (r) { p.meta[r.sym] = { n: r.n, k: r.k }; });
+                    pl.status = 'ACTIVE';
+                    (isNew ? addPlan(pl) : persistPlan(pl)).then(function () { C.toast((paper ? 'Paper trade started' : 'Bought') + ' — the plan is locked', 'ok'); });
+                    OPEN = pl.id; setView('saved');
+                }
+            }]
+        });
     }
+
+    // ── trades on a locked plan ──
+    function addTrades(pl, tr, msg) {
+        pl.p.trades = (pl.p.trades || []).concat(tr);
+        persistPlan(pl).then(function () { if (msg) C.toast(msg, 'ok'); });
+        paintSaved();
+    }
+    function sellDialog(pl, sym, why) {
+        var p = pl.p, b = bookOf(p), q = b.pos[sym], paper = p.kind !== 'real', m = metaOf(p, sym), px = priceNow(sym);
+        if (!q || !(q.qty > 0)) return;
+        if (px == null) { C.toast('No price for ' + m.n + ' today', 'err'); return; }
+        C.modal({
+            title: (paper ? 'Paper sale — ' : 'Sold — ') + m.n,
+            html: '<div class="pl-setg"><label>Shares to sell (of ' + q.qty + ')<input class="pl-in pl-sq2" type="number" min="1" max="' + q.qty + '" value="' + q.qty + '"></label>' +
+                '<label>Price' + (paper ? ' (the close of ' + esc(dayDate(today())) + ')' : ' you sold at') + '<input class="pl-in pl-sp" type="number" step="0.05" value="' + px.toFixed(2) + '"' + (paper ? ' disabled' : '') + '></label></div>' +
+                '<label class="pl-chk"><input type="checkbox" class="pl-out" checked> Take it out of the plan\'s mix — its money waits in cash for the next rebalance</label>' +
+                '<p class="muted">Bought at ' + X.num(q.avg) + ' on average · ' + (why ? esc(why) : 'sold by you') + '. Costs ' + S.tax.cost + '% are taken from the sale.</p>',
+            buttons: [{ label: 'Cancel' }, {
+                label: paper ? 'Sell on paper' : 'Record the sale', kind: 'primary', click: function (close, back) {
+                    var n = Math.floor(+back.querySelector('.pl-sq2').value), pr = +back.querySelector('.pl-sp').value;
+                    if (!(n >= 1 && n <= q.qty) || !(pr > 0)) { C.toast('Check the shares and the price', 'err'); return false; }
+                    if (back.querySelector('.pl-out').checked && n === q.qty && p.mix) delete p.mix[sym];
+                    addTrades(pl, [{ day: today(), side: 'SELL', sym: sym, n: m.n, k: m.k, qty: n, price: pr, cost: Math.round(n * pr * S.tax.cost) / 100, why: why || 'Sold by you' }], 'Sold ' + n + ' ' + m.n);
+                }
+            }]
+        });
+    }
+    function topupDialog(pl) {
+        var p = pl.p, tg = targetOf(p), def = p.monthly || 10000;
+        C.modal({
+            title: 'Add money' + (p.kind !== 'real' ? ' (paper)' : ''),
+            html: '<div class="pl-setg"><label>Amount ₹<input class="pl-in pl-ta" value="' + esc(P.inr(def, true).replace('₹', '')) + '"></label></div>' +
+                '<label class="pl-chk"><input type="checkbox" class="pl-tinv" checked> Invest it now in the plan\'s mix (whole shares at the last close; the rest waits in cash)</label>' +
+                (p.monthly ? '<p class="muted">The plan adds ' + esc(inr(p.monthly)) + ' a month.</p>' : ''),
+            buttons: [{ label: 'Cancel' }, {
+                label: 'Add', kind: 'primary', click: function (close, back) {
+                    var a = P.parseAmount(back.querySelector('.pl-ta').value);
+                    if (!(a > 0)) { C.toast('Enter an amount — e.g. 10k', 'err'); return false; }
+                    var rows = back.querySelector('.pl-tinv').checked ? Object.keys(tg).map(function (s) { var m = metaOf(p, s), px = priceNow(s); return { sym: s, n: m.n, k: m.k, price: px || 0, qty: px ? Math.floor(a * tg[s] / px) : 0 }; }) : [];
+                    var tr = P.buyTrades(a, rows, today(), taxSet(), 'Top-up');
+                    addTrades(pl, tr, 'Added ' + inr(a) + (tr.length > 1 ? ' — ' + (tr.length - 1) + ' buys' : ' — kept in cash'));
+                }
+            }]
+        });
+    }
+    /** Rebalance: back to the plan's mix, or to the planner's picks of today for the same goal and choices. A preview, then the trades. */
+    function rebalanceDialog(pl) {
+        var p = pl.p, paper = p.kind !== 'real', st = { mode: 'plan', th: 0.02 }, fresh = null, prev = null;
+        function freshTarget() {
+            if (fresh) return fresh;
+            var t = trackOf(pl), left = Math.max(0.5, (p.need.n - t.months) / 12);
+            var inp = Object.assign({}, p.inp, { amount: Math.max(10000, t.value), target: Math.max(10000, (p.target || 0) - t.gain), years: Math.round(left * 2) / 2 });
+            var r = build(inp);
+            if (r.empty) throw new Error('No stock passes the rules today for this plan\'s choices');
+            var tg = {}, ex = {}, meta = {};
+            r.picks.forEach(function (q, k) { if (r.alloc.w[k] > 0) { tg[q.sym] = r.alloc.w[k]; ex[q.sym] = r.exits[k]; meta[q.sym] = { n: q.n, k: q.k, sn: q.sn }; } });
+            fresh = { target: tg, exits: ex, meta: meta, share: 1 - r.alloc.cash };
+            return fresh;
+        }
+        function compute() {
+            var b = bookOf(p), px = nowPrices(p, b), tg, meta = {};
+            if (st.mode === 'fresh') {
+                var f = freshTarget(); tg = f.target; Object.keys(f.meta).forEach(function (s) { px[s] = px[s] != null ? px[s] : priceNow(s); meta[s] = f.meta[s]; });
+                Object.keys(tg).forEach(function (s) { if (px[s] == null) px[s] = priceNow(s); });
+            } else tg = targetOf(p);
+            Object.keys(b.pos).forEach(function (s) { if (!meta[s]) meta[s] = metaOf(p, s); });
+            Object.keys(tg).forEach(function (s) { if (!meta[s]) meta[s] = metaOf(p, s); });
+            prev = P.rebalance(p.trades, px, tg, { threshold: st.th, day: today(), t: taxSet(), meta: meta, why: st.mode === 'fresh' ? 'Rebalance — today\'s calls' : 'Rebalance' });
+            return prev;
+        }
+        function body(back) {
+            var r;
+            try { r = compute(); } catch (e) { back.querySelector('.pl-rbody').innerHTML = '<p class="pl-bad">' + esc(e.message) + '</p>'; prev = null; return; }
+            var sells = 0, buys = 0; r.trades.forEach(function (x) { if (x.side === 'SELL') sells += x.qty * x.price; else buys += x.qty * x.price; });
+            back.querySelector('.pl-rbody').innerHTML = '<div class="pl-rsum">Worth <b>' + esc(inr(r.value)) + '</b> · largest gap from the mix <b>' + (r.driftMax * 100).toFixed(1) + ' points</b>' +
+                (r.trades.length ? ' · sell <b>' + esc(inr(sells)) + '</b>, buy <b>' + esc(inr(buys)) + '</b> · costs ' + esc(inr(r.costs, true)) + (r.taxEst > 0 ? ' · tax on the sales about <b>' + esc(inr(r.taxEst, true)) + '</b>' : '') + ' · cash after ' + esc(inr(r.cashAfter)) : ' · <b>nothing to trade</b> — every stock is within ' + Math.round(st.th * 100) + ' points of its share') + '</div>' +
+                '<div class="sx-scroll"><table class="sx-rt pl-rtab"><thead><tr><th>Stock</th><th class="r">Now</th><th class="r">Target</th><th class="r">After</th><th>Trade</th><th class="r">Price</th><th class="r">Value</th><th></th></tr></thead><tbody>' +
+                r.rows.map(function (x, k) {
+                    return '<tr class="' + (x.side ? '' : 'pl-rno') + '"><td><b>' + esc(x.n) + '</b></td><td class="r">' + pct(x.now, 1) + '</td><td class="r">' + pct(x.target, 1) + '</td><td class="r">' + pct(x.after, 1) + '</td>' +
+                        '<td>' + (x.side ? '<span class="pl-side ' + x.side.toLowerCase() + '">' + (x.side === 'SELL' ? 'Sell ' : 'Buy ') + x.tq + '</span>' : '<span class="muted">—</span>') + '</td>' +
+                        '<td class="r">' + (x.side && !paper ? '<input class="pl-in xs" data-rp="' + esc(x.sym) + '" type="number" step="0.05" value="' + x.price.toFixed(2) + '">' : x.price != null ? X.num(x.price) : '—') + '</td>' +
+                        '<td class="r">' + (x.side ? esc(inr(x.value, true)) : '') + '</td><td class="muted">' + esc(x.note || '') + '</td></tr>';
+                }).join('') + '</tbody></table></div>';
+            var ok = back.querySelector('.is-modal-f .btn-primary'); if (ok) ok.disabled = !r.trades.length;
+        }
+        C.modal({
+            title: 'Rebalance' + (paper ? ' (paper)' : ''), wide: true,
+            html: '<div class="pl-rtop"><div class="seg pl-rmode"><button data-rm="plan" class="on">Back to the plan\'s mix</button><button data-rm="fresh">Today\'s calls for the same goal</button></div>' +
+                '<label class="pl-rth">Trade a stock when it is more than <select class="pl-in sm pl-rthv">' + [0, 0.01, 0.02, 0.03, 0.05].map(function (v) { return '<option value="' + v + '"' + (v === 0.02 ? ' selected' : '') + '>' + (v * 100) + ' points</option>'; }).join('') + '</select> off its share</label></div>' +
+                '<p class="muted pl-rwhy">Sells what grew above its share, buys what fell below — sales first, whole shares, ' + (paper ? 'at the last close (' + esc(dayDate(today())) + ')' : 'at the prices you enter') + '. "Today\'s calls" lets the planner choose again for what is left of the goal: stocks whose call turned are sold, new picks bought.</p>' +
+                '<div class="pl-rbody"></div>',
+            onOpen: function (back) {
+                body(back);
+                each(back, '[data-rm]', function (b) { b.onclick = function () { st.mode = b.getAttribute('data-rm'); each(back, '[data-rm]', function (x) { x.classList.toggle('on', x === b); }); body(back); }; });
+                back.querySelector('.pl-rthv').onchange = function () { st.th = +this.value; body(back); };
+            },
+            buttons: [{ label: 'Cancel' }, {
+                label: '<i class="fas fa-scale-balanced"></i> ' + (paper ? 'Rebalance on paper' : 'Record these trades'), kind: 'primary', click: function (close, back) {
+                    if (!prev || !prev.trades.length) return false;
+                    var tr = prev.trades.map(function (x) {
+                        var inp = back.querySelector('[data-rp="' + x.sym + '"]'), pr = inp ? +inp.value : x.price;
+                        return Object.assign({}, x, { price: pr > 0 ? pr : x.price, cost: Math.round(x.qty * (pr > 0 ? pr : x.price) * S.tax.cost) / 100 });
+                    });
+                    if (st.mode === 'fresh' && fresh) {
+                        p.mix = fresh.target; p.share = fresh.share; p.exits = Object.assign({}, p.exits || {}, fresh.exits); p.meta = Object.assign({}, p.meta || {}, fresh.meta); p.rev = (p.rev || 0) + 1;
+                    }
+                    addTrades(pl, tr, 'Rebalanced — ' + tr.length + ' trade' + (tr.length === 1 ? '' : 's'));
+                }
+            }]
+        });
+    }
+    function closeDialog(pl) {
+        var p = pl.p, paper = p.kind !== 'real', b = bookOf(p), px = nowPrices(p, b);
+        var syms = Object.keys(b.pos).filter(function (s) { return b.pos[s].qty > 0; });
+        C.modal({
+            title: 'Sell all & close' + (paper ? ' (paper)' : ''),
+            html: '<p>' + (paper ? 'Every stock is sold at its close of <b>' + esc(dayDate(today())) + '</b>.' : 'Enter the prices you sold at.') + ' The plan is closed and kept with its result; nothing can be traded after that.</p>' +
+                '<div class="sx-scroll"><table class="sx-rt pl-btab"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">Price</th></tr></thead><tbody>' +
+                syms.map(function (s) { var m = metaOf(p, s); return '<tr><td><b>' + esc(m.n) + '</b></td><td class="r">' + b.pos[s].qty + '</td><td class="r">' + (paper ? X.num(px[s]) : '<input class="pl-in xs" data-cp="' + esc(s) + '" type="number" step="0.05" value="' + (px[s] != null ? px[s].toFixed(2) : '') + '">') + '</td></tr>'; }).join('') + '</tbody></table></div>',
+            buttons: [{ label: 'Cancel' }, {
+                label: paper ? 'Sell all on paper' : 'Record & close', kind: 'danger', click: function (close, back) {
+                    var tr = [];
+                    for (var i = 0; i < syms.length; i++) {
+                        var s = syms[i], inp = back.querySelector('[data-cp="' + s + '"]'), pr = inp ? +inp.value : px[s], m = metaOf(p, s);
+                        if (!(pr > 0)) { C.toast('No price for ' + m.n, 'err'); return false; }
+                        tr.push({ day: today(), side: 'SELL', sym: s, n: m.n, k: m.k, qty: b.pos[s].qty, price: pr, cost: Math.round(b.pos[s].qty * pr * S.tax.cost) / 100, why: 'Close' });
+                    }
+                    var after = P.book(p.trades.concat(tr), taxSet()), rp = replayOf(p), last = rp.length ? rp[rp.length - 1] : null;
+                    pl.status = 'CLOSED';
+                    p.closed = { day: today(), at: Date.now(), value: after.cash, gain: after.cash - after.deposits, tax: after.tax, nifty: last ? last.nifty : null };
+                    addTrades(pl, tr, 'Closed — ' + inr(p.closed.gain) + ' profit before tax');
+                }
+            }]
+        });
+    }
+    function planAgain(pl) {
+        var i = pl.p.inp;
+        S.amount = P.inr(i.amount, true).replace('₹', ''); S.target = P.inr(i.target, true).replace('₹', ''); S.years = i.years; S.monthly = i.monthly ? P.inr(i.monthly, true).replace('₹', '') : '';
+        S.risk = i.risk; S.market = i.market; S.mode = i.mode || 'auto'; S.sectors = i.mode === 'one' ? [] : (i.sectors || []).slice(); S.sector1 = i.mode === 'one' ? (i.sectors || [])[0] || '' : S.sector1;
+        S.stocks = (i.stocks || []).slice(); S.exclude = (i.exclude || []).slice(); S.add = (i.add || []).slice(); S.boost = Object.assign({}, i.boost); S.locks = Object.assign({}, i.locks); S.afterTax = !!i.afterTax;
+        save(); syncForm(); setView('plan'); run();
+    }
+
+    // ── My plans: the list and one plan ──
+    function kindBadge(pl) {
+        var p = pl.p;
+        if (pl.status === 'CLOSED') return '<span class="pl-st s-closed">Closed</span>' + (p.trades ? '<span class="pl-kb ' + (p.kind === 'real' ? 'real' : 'paper') + '">' + (p.kind === 'real' ? 'Real money' : 'Paper') + '</span>' : '');
+        if (!p.trades) return '<span class="pl-st">Planned</span>';
+        return '<span class="pl-kb ' + (p.kind === 'real' ? 'real' : 'paper') + '"><i class="fas ' + (p.kind === 'real' ? 'fa-indian-rupee-sign' : 'fa-flask') + '"></i> ' + (p.kind === 'real' ? 'Real money' : 'Paper trading') + '</span>' +
+            '<span class="pl-lockb" title="Locked when the buy was confirmed — changed only by trades"><i class="fas fa-lock"></i></span>';
+    }
+    function vsNifty(t) { return t.nifty != null ? t.value - t.nifty : null; }
     function paintSaved() {
         var box = el && el.querySelector('.pl-savedview');
         if (!box) return;
         if (OPEN) { paintTracker(box); return; }
         if (!savedLoaded) { box.innerHTML = '<div class="sx-card"><i class="fas fa-circle-notch fa-spin"></i> Loading your plans…</div>'; return; }
-        if (!SAVED.length) { box.innerHTML = '<div class="sx-card pl-intro"><h3><i class="fas fa-folder-open"></i> No saved plans yet</h3><p>Make a plan, then <b>Save &amp; track this plan</b>. Saved plans show whether you are ahead of the plan or behind it, your profit so far, and which stocks to sell.</p><p class="muted">' + esc(DB.note || '') + '</p></div>'; return; }
+        if (!SAVED.length) { box.innerHTML = '<div class="sx-card pl-intro"><h3><i class="fas fa-folder-open"></i> No saved plans yet</h3><p>Make a plan, then <b>Paper trade this plan</b> to test it with paper money day by day, or <b>Save &amp; track</b> it. A bought plan is locked: only trades change it — sell, add money, rebalance — and My plans shows whether you are ahead of the plan, the same money in Nifty, and which stocks to sell.</p><p class="muted">' + esc(DB.note || '') + '</p></div>'; return; }
         box.innerHTML = '<div class="pl-cards">' + SAVED.map(function (pl) {
-            var t = trackOf(pl), p = pl.p;
-            return '<div class="sx-card pl-pc" data-id="' + esc(pl.id) + '"><div class="pl-pch"><b>' + esc(pl.name) + '</b><span class="pl-st s-' + pl.status.toLowerCase() + '">' + esc({ PLANNED: 'Planned', ACTIVE: 'Bought', CLOSED: 'Closed' }[pl.status] || pl.status) + '</span></div>' +
-                '<div class="muted">' + esc(dayDate(p.start)) + ' · ' + p.holdings.length + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div>' +
-                '<div class="pl-pcv"><div><span>Worth now</span><b>' + esc(inr(t.value)) + '</b></div><div><span>Profit</span><b class="' + (Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'up' : 'down') + '">' + esc(inr(t.gain)) + '</b><small>' + pct(t.gain / t.invested, 1) + '</small></div>' +
-                '<div><span>Against the plan</span>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<b>—</b>') + '</div></div>' +
-                (t.signals.length ? '<div class="pl-sigs">' + t.signals.slice(0, 3).map(function (s) { return '<span class="pl-sig t' + s.tone + '">' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>'; }).join('') + (t.signals.length > 3 ? '<span class="muted">+' + (t.signals.length - 3) + ' more</span>' : '') + '</div>' : '<div class="muted">No sell signals</div>') +
-                '<div class="pl-pca"><button class="btn sm btn-primary" data-open="' + esc(pl.id) + '">Open</button><button class="btn sm" data-del="' + esc(pl.id) + '"><i class="fas fa-trash"></i></button></div></div>';
+            var t = trackOf(pl), p = pl.p, vn = vsNifty(t), bought = !!p.trades;
+            return '<div class="sx-card pl-pc" data-id="' + esc(pl.id) + '"><div class="pl-pch"><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span></div>' +
+                '<div class="muted">' + (bought ? (pl.status === 'CLOSED' ? 'Closed ' + esc(dayDate(p.closed.day)) : 'Bought ' + esc(dayDate(p.start))) : 'Made ' + esc(dayDate(p.start))) + ' · ' + (bought ? Object.keys(t.book.pos).filter(function (s) { return t.book.pos[s].qty > 0; }).length : p.holdings.length) + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div>' +
+                '<div class="pl-pcv"><div><span>' + (bought ? 'Worth now' : 'If bought then') + '</span><b>' + esc(inr(t.value)) + '</b></div><div><span>Profit</span><b class="' + (Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'up' : 'down') + '">' + esc(inr(t.gain)) + '</b><small>' + pct(t.gain / t.invested, 1) + '</small></div>' +
+                (vn != null ? '<div><span>vs Nifty</span><b class="' + (Math.abs(vn) < t.invested * 0.005 ? '' : vn >= 0 ? 'up' : 'down') + '">' + (vn >= 0 ? '+' : '') + esc(inr(vn)) + '</b><small>same money in Nifty</small></div>'
+                    : '<div><span>Against the plan</span>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<b>—</b>') + '</div>') + '</div>' +
+                (bought && pl.status === 'ACTIVE' ? '<div class="pl-pcx"><span>Against the plan: ' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '—') + '</span><span>Mix gap: <b class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</b></span><span>' + (p.trades.length - 1) + ' trades</span></div>' : '') +
+                (t.signals.length ? '<div class="pl-sigs">' + t.signals.slice(0, 3).map(function (s) { return '<span class="pl-sig t' + s.tone + '">' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>'; }).join('') + (t.signals.length > 3 ? '<span class="muted">+' + (t.signals.length - 3) + ' more</span>' : '') + '</div>' : '<div class="muted">' + (pl.status === 'CLOSED' ? 'Closed with ' + esc(inr(p.closed.gain)) + ' profit before tax' : 'No sell signals') + '</div>') +
+                '<div class="pl-pca">' + (bought && pl.status === 'ACTIVE' ? '<button class="btn sm" data-rebal="' + esc(pl.id) + '"><i class="fas fa-scale-balanced"></i> Rebalance</button>' : '') +
+                (!bought ? '<button class="btn sm" data-pbuy="' + esc(pl.id) + '"><i class="fas fa-flask"></i> Paper buy</button>' : '') +
+                '<button class="btn sm btn-primary" data-open="' + esc(pl.id) + '">Open</button><button class="btn sm" data-del="' + esc(pl.id) + '" title="Delete"><i class="fas fa-trash"></i></button></div></div>';
         }).join('') + '</div>';
+        function byId(id) { return SAVED.filter(function (x) { return x.id === id; })[0]; }
         each(box, '[data-open]', function (b) { b.onclick = function () { OPEN = b.getAttribute('data-open'); paintSaved(); }; });
+        each(box, '[data-rebal]', function (b) { b.onclick = function () { rebalanceDialog(byId(b.getAttribute('data-rebal'))); }; });
+        each(box, '[data-pbuy]', function (b) { b.onclick = function () { confirmBuy(byId(b.getAttribute('data-pbuy')), 'paper', false); }; });
         each(box, '[data-del]', function (b) {
             b.onclick = function () {
-                var id = b.getAttribute('data-del'), pl = SAVED.filter(function (x) { return x.id === id; })[0];
-                C.modal({ title: 'Delete this plan?', html: '<p>' + esc(pl.name) + '</p>', buttons: [{ label: 'Cancel' }, { label: 'Delete', kind: 'danger', click: function () { SAVED = SAVED.filter(function (x) { return x.id !== id; }); DB.put('w2_sx_plans', { plan_id: id }, []); paintSavedN(); paintSaved(); } }] });
+                var id = b.getAttribute('data-del'), pl = byId(id);
+                C.modal({ title: 'Delete this plan?', html: '<p>' + esc(pl.name) + (pl.p.trades ? ' — with its ' + pl.p.trades.length + ' trades' : '') + '</p>', buttons: [{ label: 'Cancel' }, { label: 'Delete', kind: 'danger', click: function () { SAVED = SAVED.filter(function (x) { return x.id !== id; }); DB.put('w2_sx_plans', { plan_id: id }, []); paintSavedN(); paintSaved(); } }] });
             };
         });
+    }
+    var SIG_IC = { goal: 'fa-flag-checkered', stop: 'fa-hand', trail: 'fa-arrow-trend-down', target: 'fa-bullseye', call: 'fa-thumbs-down', sector: 'fa-layer-group', time: 'fa-hourglass-end', rebalance: 'fa-scale-balanced', topup: 'fa-piggy-bank' };
+    function sigAction(pl, s) {
+        if (pl.status !== 'ACTIVE' || !pl.p.trades) return '';
+        if (s.sym && (s.k === 'stop' || s.k === 'trail' || s.k === 'target' || s.k === 'call')) return '<button class="btn sm" data-ssell="' + esc(s.sym) + '" data-why="' + esc({ stop: 'Stop', trail: 'Trailing stop', target: 'Target', call: 'Call turned' }[s.k]) + '">' + (s.k === 'target' ? 'Sell some' : 'Sell') + '</button>';
+        if (s.k === 'rebalance') return '<button class="btn sm" data-sact="rebal">Rebalance</button>';
+        if (s.k === 'topup') return '<button class="btn sm" data-sact="topup">Add money</button>';
+        if (s.k === 'goal') return '<button class="btn sm" data-sact="close">Sell all &amp; close</button>';
+        return '';
     }
     function paintTracker(box) {
         var pl = SAVED.filter(function (x) { return x.id === OPEN; })[0];
         if (!pl) { OPEN = null; paintSaved(); return; }
-        var p = pl.p, t = trackOf(pl), act = actualPath(p);
+        var p = pl.p, t = trackOf(pl), pa = paths(p), bought = !!p.trades, active = pl.status === 'ACTIVE', paper = p.kind !== 'real';
         var sim = { M: p.M, H: p.H, bands: p.bands, hit: p.hit, invested: p.invested };
-        box.innerHTML = '<div class="sx-card pl-trk"><div class="sx-h"><a href="#" class="pl-back"><i class="fas fa-arrow-left"></i> My plans</a><b>' + esc(pl.name) + '</b><span class="pl-st s-' + pl.status.toLowerCase() + '">' + esc({ PLANNED: 'Planned', ACTIVE: 'Bought', CLOSED: 'Closed' }[pl.status] || pl.status) + '</span><span class="sp"></span>' +
-            (pl.status === 'PLANNED' ? '<button class="btn sm btn-primary pl-mark">I bought them today</button>' : '') + (pl.status !== 'CLOSED' ? '<button class="btn sm pl-close">Close the plan</button>' : '<button class="btn sm pl-reopen">Reopen</button>') + '</div>' +
-            '<div class="pl-tiles">' + tile('Worth now', inr(t.value), 'invested ' + inr(t.invested), '') + tile('Profit', inr(t.gain), pct(t.gain / t.invested, 1) + (t.realized ? ' · booked ' + inr(t.realized) : ''), Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'ok' : 'bad') +
+        var vn = vsNifty(t);
+        var acts = bought ? (active ? '<button class="btn sm btn-primary pl-rb"><i class="fas fa-scale-balanced"></i> Rebalance</button><button class="btn sm pl-tu"><i class="fas fa-piggy-bank"></i> Add money</button><button class="btn sm pl-cl"><i class="fas fa-door-closed"></i> Sell all &amp; close</button>' : '')
+            : '<button class="btn sm btn-primary pl-pb"><i class="fas fa-flask"></i> Paper buy now</button><button class="btn sm pl-rbuy"><i class="fas fa-indian-rupee-sign"></i> I bought them</button>';
+        var tiles = tile(bought ? 'Worth now' : 'If bought on ' + dayDate(p.start), inr(t.value), 'put in ' + inr(t.invested), '') +
+            tile('Profit', inr(t.gain), pct(t.gain / t.invested, 1) + (t.realized ? ' · booked ' + inr(t.realized) : ''), Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'ok' : 'bad') +
+            (vn != null ? tile('Against Nifty', (vn >= 0 ? '+' : '') + inr(vn), 'the same money in Nifty: ' + inr(t.nifty), Math.abs(vn) < t.invested * 0.005 ? '' : vn >= 0 ? 'ok' : 'bad') : '') +
             tile('Against the plan', t.pos ? t.pos.n : '—', t.band ? (t.band.p95 - t.band.p5 < t.value * 0.01 ? 'just started — the futures spread out from here' : 'half of the futures between ' + inr(t.band.p25) + ' and ' + inr(t.band.p75) + ' now') : '', t.pos ? (t.pos.tone > 0 ? 'ok' : t.pos.tone === -1 ? 'mid' : 'bad') : '') +
-            tile('Time', P.months(Math.round(t.months)), 'of ' + (p.holdFor ? P.months(p.holdFor) : '—') + ' planned', '') + tile('Goal', inr(p.target) + ' profit', inr(Math.max(0, p.target - t.gain)) + ' to go', '') + '</div>' +
-            '<div class="pl-sigbox">' + (t.signals.length ? t.signals.map(function (s) { return '<div class="pl-sig t' + s.tone + '"><i class="fas ' + ({ goal: 'fa-flag-checkered', stop: 'fa-hand', trail: 'fa-arrow-trend-down', target: 'fa-bullseye', call: 'fa-thumbs-down', sector: 'fa-layer-group', time: 'fa-hourglass-end' }[s.k] || 'fa-bell') + '"></i>' + esc((s.n ? s.n + ': ' : '') + s.t) + '</div>'; }).join('') : '<div class="muted"><i class="fas fa-circle-check"></i> No sell signals today.</div>') + '</div>' +
-            '<div class="pl-fanbox pl-tfan"></div><div class="pl-leg">' + legendHtml(true) + '</div>' +
-            '<div class="sx-scroll"><table class="sx-rt pl-htbl"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">Bought at</th><th class="r">Now</th><th class="r">Value</th><th class="r">Profit</th><th class="r">Stop</th><th class="r">Target</th><th>Call now</th><th></th></tr></thead><tbody>' +
-            p.holdings.map(function (h, k) {
-                var now = priceNow(h.sym), c = candOf(h.sym), px = h.sold || now, gain = px != null ? h.qty * (px - h.buy) : null;
-                return '<tr data-i="' + k + '"><td><b>' + esc(h.n) + '</b> <span class="muted">' + esc(code(h.sym)) + '</span></td>' +
-                    '<td class="r"><input class="pl-in xs" data-e="qty" type="number" min="0" value="' + h.qty + '"' + (h.sold ? ' disabled' : '') + '></td>' +
-                    '<td class="r"><input class="pl-in xs" data-e="buy" type="number" min="0" step="0.05" value="' + (+h.buy).toFixed(2) + '"' + (h.sold ? ' disabled' : '') + '></td>' +
-                    '<td class="r">' + (h.sold ? '<span title="Sold">sold ' + X.num(h.sold) + '</span>' : now != null ? X.num(now) : '—') + '</td><td class="r">' + (px != null ? esc(inr(h.qty * px)) : '—') + '</td>' +
-                    '<td class="r ' + (gain >= 0 ? 'up' : 'down') + '">' + (gain != null ? esc(inr(gain)) + ' <small>' + pct(px / h.buy - 1, 1) + '</small>' : '—') + '</td>' +
-                    '<td class="r">' + (h.exit ? X.num(h.exit.stop) : '—') + '</td><td class="r">' + (h.exit && h.exit.target ? X.num(h.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td>' +
-                    '<td>' + (h.sold ? '<a href="#" data-unsell="' + k + '">Undo sale</a>' : '<a href="#" data-sell="' + k + '">Sold</a>') + '</td></tr>';
-            }).join('') + '</tbody><tfoot><tr><td colspan="4"><b>Cash</b></td><td class="r">' + esc(inr(p.cash || 0)) + '</td><td colspan="5"></td></tr></tfoot></table></div>' +
-            '<p class="muted">Edit the shares and prices to what you really bought. Mark a stock "Sold" at the price you sold it — the plan then counts that money as booked.</p></div>';
-        drawFan(box.querySelector('.pl-tfan'), sim, { amount: p.amount, monthly: p.monthly, target: p.goalAdd || p.target, start: p.start, holdFor: p.holdFor, actual: act });
+            tile('Time', P.months(Math.round(t.months)), 'of ' + (p.holdFor ? P.months(p.holdFor) : '—') + ' planned', '') +
+            tile('Goal', inr(p.target) + ' profit', inr(Math.max(0, p.target - t.gain)) + ' to go', '') +
+            (bought ? tile('Mix gap', (t.drift.max * 100).toFixed(1) + ' points', 'largest gap from the plan\'s mix · rebalance at 5', t.drift.max >= 0.05 ? 'mid' : 'ok') +
+                tile('Tax on booked gains', inr(t.book.tax), 'estimate · ' + t.book.nSell + ' sale' + (t.book.nSell === 1 ? '' : 's') + ' so far', '') : '');
+        var hrows = '';
+        if (bought) {
+            var syms = Object.keys(t.book.pos).filter(function (s) { return t.book.pos[s].qty > 0; });
+            Object.keys(t.target).forEach(function (s) { if (syms.indexOf(s) < 0) syms.push(s); });
+            hrows = syms.map(function (s) {
+                var q = t.book.pos[s] || { qty: 0, avg: 0 }, m = metaOf(p, s), now = t.px[s], c = candOf(s), val = q.qty * (now != null ? now : q.avg), dr = t.drift.rows.filter(function (r) { return r.sym === s; })[0];
+                var g = q.qty && now != null ? q.qty * (now - q.avg) : null;
+                return '<tr class="' + (q.qty ? '' : 'pl-rno') + '"><td><b>' + esc(m.n) + '</b> <span class="muted">' + esc(code(s)) + '</span></td><td class="r">' + q.qty + '</td><td class="r">' + (q.qty ? X.num(q.avg) : '—') + '</td><td class="r">' + (now != null ? X.num(now) : '—') + '</td>' +
+                    '<td class="r">' + esc(inr(val)) + '</td><td class="r">' + (dr ? pct(dr.now, 1) + ' <small class="muted">/ ' + pct(dr.target, 1) + '</small>' : '—') + '</td>' +
+                    '<td class="r ' + (g == null ? '' : g >= 0 ? 'up' : 'down') + '">' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / q.avg - 1, 1) + '</small>' : q.qty ? '—' : '<span class="muted">not held</span>') + '</td>' +
+                    '<td class="r">' + (m.exit ? X.num(m.exit.stop) : '—') + '</td><td class="r">' + (m.exit && m.exit.target ? X.num(m.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td>' +
+                    '<td>' + (active && q.qty ? '<a href="#" data-sell="' + esc(s) + '">' + (paper ? 'Sell' : 'Sold') + '</a>' : '') + '</td></tr>';
+            }).join('');
+        } else {
+            hrows = p.holdings.map(function (h) {
+                var now = priceNow(h.sym), c = candOf(h.sym), g = now != null ? h.qty * (now - h.price) : null;
+                return '<tr><td><b>' + esc(h.n) + '</b> <span class="muted">' + esc(code(h.sym)) + '</span></td><td class="r">' + h.qty + '</td><td class="r">' + X.num(h.price) + '</td><td class="r">' + (now != null ? X.num(now) : '—') + '</td>' +
+                    '<td class="r">' + (now != null ? esc(inr(h.qty * now)) : '—') + '</td><td class="r">' + pct(h.w, 1) + '</td><td class="r ' + (g >= 0 ? 'up' : 'down') + '">' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / h.price - 1, 1) + '</small>' : '—') + '</td>' +
+                    '<td class="r">' + (h.exit ? X.num(h.exit.stop) : '—') + '</td><td class="r">' + (h.exit && h.exit.target ? X.num(h.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td><td></td></tr>';
+            }).join('');
+        }
+        var trades = bought ? p.trades.slice().reverse() : [];
+        box.innerHTML = '<div class="sx-card pl-trk"><div class="sx-h"><a href="#" class="pl-back"><i class="fas fa-arrow-left"></i> My plans</a><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span><span class="sp"></span>' + acts +
+            '<button class="btn sm pl-again" title="Open the planner with this plan\'s goal and choices"><i class="fas fa-rotate-right"></i> Plan it again</button></div>' +
+            (bought ? '<div class="pl-lockbar"><i class="fas fa-lock"></i><span>' + (pl.status === 'CLOSED' ? 'Closed on ' + esc(dayDate(p.closed.day)) + ' with <b>' + esc(inr(p.closed.gain)) + '</b> profit before tax' + (p.closed.nifty != null ? ' (the same money in Nifty: ' + esc(inr(p.closed.nifty)) + ')' : '') + '.' :
+                'Locked on ' + esc(dayDate(p.locked.day)) + (p.locked.migrated ? ' (saved before paper trading — its buys became the first trades)' : '') + ': its stocks, shares and prices are fixed. Only trades change it, and each is recorded below' + (paper ? ' — paper trades use the last close.' : '.')) +
+                (p.rev ? ' The mix was refreshed with new calls ' + p.rev + ' time' + (p.rev === 1 ? '' : 's') + '.' : '') + '</span></div>'
+                : '<div class="pl-lockbar open"><i class="fas fa-lock-open"></i><span>Not bought yet — this shows what the plan would be worth had you bought it on ' + esc(dayDate(p.start)) + '. <b>Paper buy now</b> tests it with paper money from today; <b>I bought them</b> records your real buy. Either one locks the plan.</span></div>') +
+            '<div class="pl-tiles">' + tiles + '</div>' +
+            '<div class="pl-sigbox">' + (t.signals.length ? t.signals.map(function (s) { return '<div class="pl-sig t' + s.tone + '"><i class="fas ' + (SIG_IC[s.k] || 'fa-bell') + '"></i><span>' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>' + sigAction(pl, s) + '</div>'; }).join('') : '<div class="muted"><i class="fas fa-circle-check"></i> ' + (pl.status === 'CLOSED' ? 'Closed.' : 'No sell signals today.') + '</div>') + '</div>' +
+            '<div class="pl-fanbox pl-tfan"></div><div class="pl-leg">' + legendHtml(true, pa.bench.length > 1) + '</div>' +
+            '<div class="sx-h pl-sub2"><b>' + (bought ? 'Holdings' : 'The planned shares') + '</b></div>' +
+            '<div class="sx-scroll"><table class="sx-rt pl-htbl"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">' + (bought ? 'Avg cost' : 'Planned at') + '</th><th class="r">Now</th><th class="r">Value</th><th class="r">' + (bought ? 'Share now / plan' : 'Share') + '</th><th class="r">Profit</th><th class="r">Stop</th><th class="r">Target</th><th>Call now</th><th></th></tr></thead><tbody>' + hrows + '</tbody>' +
+            '<tfoot><tr><td colspan="4"><b>Cash</b></td><td class="r">' + esc(inr(bought ? t.book.cash : p.cash || 0)) + '</td><td colspan="6"></td></tr></tfoot></table></div>' +
+            (bought ? '<details class="pl-trades" open><summary><b>Trades</b> <span class="muted">' + p.trades.length + ' · costs ' + esc(inr(t.book.costs, true)) + ' · booked ' + esc(inr(t.book.realized)) + '</span></summary><div class="sx-scroll"><table class="sx-rt pl-ttbl"><thead><tr><th>Date</th><th>Action</th><th>Stock</th><th class="r">Shares</th><th class="r">Price</th><th class="r">Value</th><th class="r">Costs</th><th>Why</th></tr></thead><tbody>' +
+                trades.slice(0, 60).map(function (x) {
+                    var dep = x.side === 'DEPOSIT' || x.side === 'WITHDRAW';
+                    return '<tr><td>' + esc(dayDate(x.day)) + '</td><td><span class="pl-side ' + x.side.toLowerCase() + '">' + esc({ DEPOSIT: 'Money in', WITHDRAW: 'Money out', BUY: 'Buy', SELL: 'Sell' }[x.side]) + '</span></td><td>' + (dep ? '' : esc(x.n || code(x.sym))) + '</td>' +
+                        '<td class="r">' + (dep ? '' : x.qty) + '</td><td class="r">' + (dep ? '' : X.num(x.price)) + '</td><td class="r">' + esc(inr(dep ? x.amount : x.qty * x.price, true)) + '</td><td class="r">' + (dep ? '' : esc(inr(x.cost || 0, true))) + '</td><td class="muted">' + esc(x.why || '') + '</td></tr>';
+                }).join('') + '</tbody></table></div>' + (trades.length > 60 ? '<small class="muted">' + (trades.length - 60) + ' older trades not shown</small>' : '') + '</details>' : '') +
+            '</div>';
+        drawFan(box.querySelector('.pl-tfan'), sim, { amount: p.amount, monthly: p.monthly, target: p.goalAdd || p.target, start: p.start, holdFor: p.holdFor, actual: pa.actual, bench: pa.bench, label0: monthDate(p.start, 0) });
         box.querySelector('.pl-back').onclick = function (e) { e.preventDefault(); OPEN = null; paintSaved(); };
-        var mk = box.querySelector('.pl-mark');
-        if (mk) mk.onclick = function () { pl.status = 'ACTIVE'; p.boughtDay = today(); p.holdings.forEach(function (h) { var n0 = priceNow(h.sym); if (n0) h.buy = n0; }); persistPlan(pl); paintSaved(); };
-        var cl = box.querySelector('.pl-close'); if (cl) cl.onclick = function () { pl.status = 'CLOSED'; persistPlan(pl); paintSaved(); };
-        var ro = box.querySelector('.pl-reopen'); if (ro) ro.onclick = function () { pl.status = 'ACTIVE'; persistPlan(pl); paintSaved(); };
-        each(box, '[data-e]', function (inp) {
-            inp.onchange = function () {
-                var h = p.holdings[+inp.closest('tr').getAttribute('data-i')], v = +inp.value;
-                if (!(v >= 0)) return;
-                h[inp.getAttribute('data-e')] = v; persistPlan(pl); paintSaved();
-            };
-        });
-        each(box, '[data-sell]', function (a) {
-            a.onclick = function (e) {
-                e.preventDefault();
-                var h = p.holdings[+a.getAttribute('data-sell')], now = priceNow(h.sym);
-                C.modal({ title: 'Sold ' + h.n, html: '<label class="pl-l">Price you sold at<input class="pl-in pl-sp" type="number" step="0.05" value="' + (now != null ? now.toFixed(2) : '') + '"></label>',
-                    buttons: [{ label: 'Cancel' }, { label: 'Save', kind: 'primary', click: function (close, back) { var v = +back.querySelector('.pl-sp').value; if (!(v > 0)) return false; h.sold = v; h.soldDay = today(); persistPlan(pl); paintSaved(); } }] });
-            };
-        });
-        each(box, '[data-unsell]', function (a) { a.onclick = function (e) { e.preventDefault(); var h = p.holdings[+a.getAttribute('data-unsell')]; delete h.sold; delete h.soldDay; persistPlan(pl); paintSaved(); }; });
+        box.querySelector('.pl-again').onclick = function () { planAgain(pl); };
+        function on(sel, fn) { var x = box.querySelector(sel); if (x) x.onclick = fn; }
+        on('.pl-pb', function () { confirmBuy(pl, 'paper', false); });
+        on('.pl-rbuy', function () { confirmBuy(pl, 'real', false); });
+        on('.pl-rb', function () { rebalanceDialog(pl); });
+        on('.pl-tu', function () { topupDialog(pl); });
+        on('.pl-cl', function () { closeDialog(pl); });
+        each(box, '[data-sell]', function (a) { a.onclick = function (e) { e.preventDefault(); sellDialog(pl, a.getAttribute('data-sell')); }; });
+        each(box, '[data-ssell]', function (b) { b.onclick = function () { sellDialog(pl, b.getAttribute('data-ssell'), b.getAttribute('data-why')); }; });
+        each(box, '[data-sact]', function (b) { b.onclick = function () { ({ rebal: rebalanceDialog, topup: topupDialog, close: closeDialog })[b.getAttribute('data-sact')](pl); }; });
     }
 
     return {
         mountLauncher: mountLauncher, onShow: onShow, onData: onData, run: run, applyVariant: applyVariant,
         state: function () { return { S: S, RES: RES, VAR: VAR, SAVED: SAVED, OPEN: OPEN, view: view, DATA: DATA, REAL: REAL }; },
-        _build: build, _inputs: inputs
+        _build: build, _inputs: inputs, _persist: function (pl) { return persistPlan(pl); }
     };
 })();

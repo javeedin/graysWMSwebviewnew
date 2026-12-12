@@ -11,7 +11,11 @@
  *     crashes and rallies keep their shape), centred on the expected growth: the chance of the goal by the date, when it is
  *     usually reached (how long to stay invested), the worst 1 in 20, the falls on the way, tax and costs (India: STCG /
  *     LTCG with the exemption, editable);
- *   - what-if variants, a reality check against Nifty's own N-year record, exit levels per stock, tracking of a saved plan.
+ *   - what-if variants, a reality check against Nifty's own N-year record, exit levels per stock, tracking of a saved plan;
+ *   - your own mix: set any stock's (or sector's) share and the rest of the portfolio follows in the planner's proportions;
+ *   - boosters: stocks expected to grow faster than the plan that move more than the market (beta above 1) — the short-term accelerator;
+ *   - a trade book for paper trading (and real trades): deposits, buys and sales with costs, FIFO lots, realized gains and the tax estimate per
+ *     financial year, drift from the plan's mix, rebalancing trades, the value every day against the same money in Nifty.
  * Information, not investment advice.
  */
 (function (root, factory) {
@@ -216,8 +220,13 @@
 
     // ─────────────── which stocks ───────────────
     /**
-     * cands [{sym, n, k, score, tone (call), conf, vol}], ranked sectors, o {risk, mode auto|sectors|stocks, sectors [], stocks [], exclude [], maxStocks}
-     * → {picks [cand + {why}], sectors [k], notes [], skipped [{sym, n, why}]}.
+     * cands [{sym, n, k, score, tone (call), conf, vol}], ranked sectors, o {risk, mode auto|one|sectors|all|stocks, sectors [], stocks [], exclude [],
+     * maxStocks, add [] (stocks you added on top), boost {sym: 1} (added as high-growth boosters)} → {picks [cand + {pickWhy}], sectors [k], notes [], skipped [{sym, n, why}]}.
+     *   auto    — the growing sectors (as many as the risk level takes), the stocks with buy calls in them;
+     *   one     — one sector you choose: its recommended stocks, up to the most stocks;
+     *   sectors — the sectors you tick: their recommended stocks, the stocks shared out between them;
+     *   all     — every sector that has a buy call: the best stock in each (a spread over the whole market);
+     *   stocks  — exactly the stocks you pick.
      */
     function pickStocks(cands, ranked, o) {
         var R = RISK[o.risk] || RISK.balanced, ex = {}, notes = [], skipped = [], picks = [];
@@ -225,18 +234,37 @@
         var maxN = o.maxStocks || R.maxStocks, bySec = {};
         cands.forEach(function (c) { if (!ex[c.sym]) (bySec[c.k] = bySec[c.k] || []).push(c); });
         Object.keys(bySec).forEach(function (k) { bySec[k].sort(function (a, b) { return (b.score || 0) - (a.score || 0); }); });
+        function extras() {
+            (o.add || []).forEach(function (sym) {
+                if (ex[sym] || picks.some(function (p) { return p.sym === sym; })) return;
+                var c = cands.filter(function (x) { return x.sym === sym; })[0];
+                if (!c) { notes.push(sym.replace(/\.(NS|BO)$/, '') + ' (added by you) has no prices yet'); return; }
+                if (c.tone < 0) notes.push(c.n + ' has a ' + (c.tone < -1 ? 'Sell' : 'Reduce') + ' call today — kept because you added it');
+                picks.push(Object.assign({}, c, { pickWhy: o.boost && o.boost[sym] ? 'High-growth booster you added' : 'You added it', added: true, booster: !!(o.boost && o.boost[sym]) }));
+            });
+        }
+        function done() {
+            extras();
+            skipped = skipped.filter(function (x) { return !picks.some(function (p) { return p.sym === x.sym; }); });
+            return { picks: picks, sectors: uniq(picks.map(function (c) { return c.k; })), notes: notes, skipped: skipped };
+        }
         if (o.mode === 'stocks') {
             var want = {}; (o.stocks || []).forEach(function (s) { want[s] = 1; });
-            cands.forEach(function (c) { if (want[c.sym] && !ex[c.sym] && !picks.some(function (p) { return p.sym === c.sym; })) picks.push(c); });
+            cands.forEach(function (c) { if (want[c.sym] && !ex[c.sym] && !picks.some(function (p) { return p.sym === c.sym; })) picks.push(Object.assign({ pickWhy: 'You picked it' }, c)); });
             picks.forEach(function (c) { if (c.tone < 0) notes.push(c.n + ' has a ' + (c.tone < -1 ? 'Sell' : 'Reduce') + ' call today — kept because you picked it'); });
             if (picks.length < (o.stocks || []).length) notes.push((o.stocks.length - picks.length) + ' of the stocks you picked have no prices yet');
-            return { picks: picks.map(function (c) { return Object.assign({ pickWhy: 'You picked it' }, c); }), sectors: uniq(picks.map(function (c) { return c.k; })), notes: notes, skipped: skipped };
+            return done();
         }
-        var secs;
-        if (o.mode === 'sectors') {
-            var chosen = {}; (o.sectors || []).forEach(function (k) { chosen[k] = 1; });
+        var secs, per = R.perSec;
+        if (o.mode === 'sectors' || o.mode === 'one') {
+            var chosen = {}; (o.sectors || []).slice(0, o.mode === 'one' ? 1 : 99).forEach(function (k) { chosen[k] = 1; });
             secs = ranked.filter(function (s) { return chosen[s.k]; });
             secs.forEach(function (s) { if (!s.eligible) notes.push(s.n + ' is not a growing sector today (strength ' + (s.strength == null ? '—' : s.strength) + ') — kept because you picked it'); });
+            if (secs.length) per = Math.max(R.perSec, Math.ceil(maxN / secs.length));
+            if (secs.length === 1) notes.push('All in one sector — the plan rises and falls with ' + secs[0].n);
+        } else if (o.mode === 'all') {
+            maxN = o.maxStocks || 25; per = 1;
+            secs = ranked.filter(function (s) { return (bySec[s.k] || []).some(function (c) { return c.tone > 0; }); });
         } else {
             secs = ranked.filter(function (s) { return s.eligible; }).slice(0, R.nSec);
             if (secs.length < 2) {
@@ -264,17 +292,36 @@
                 });
             });
         }
-        pass(R.perSec, false);
-        if (picks.length < maxN) pass(R.perSec + 1, false);
+        var per2 = o.mode === 'all' ? per : per + 1;
+        pass(per, false);
+        if (picks.length < maxN && per2 > per) pass(per2, false);
         if (picks.length < 3 && minConf > 0) {
             // most calls are price-only today (earnings not read): a careful plan takes them, and says so
-            var before0 = picks.length; minConf = 0; pass(R.perSec, false);
+            var before0 = picks.length; minConf = 0; pass(per, false);
             if (picks.length > before0) notes.push('Most calls are price-only today (earnings not read), so their confidence is low — read the earnings of these stocks for a firmer ' + R.n.toLowerCase() + ' plan');
         }
-        if (picks.length < 3) { var before = picks.length; pass(R.perSec + 1, true); if (picks.length > before) notes.push('Few buy calls today — Hold-rated stocks with a score of 55 or more were added'); }
-        skipped = skipped.filter(function (x) { return !picks.some(function (p) { return p.sym === x.sym; }); });
-        secs.forEach(function (s) { if (!picks.some(function (p) { return p.k === s.k; })) notes.push(s.n + ': no stock passed the rules for a ' + R.n.toLowerCase() + ' plan'); });
-        return { picks: picks, sectors: uniq(picks.map(function (c) { return c.k; })), notes: notes, skipped: skipped };
+        if (picks.length < 3) { var before = picks.length; pass(per2, true); if (picks.length > before) notes.push('Few buy calls today — Hold-rated stocks with a score of 55 or more were added'); }
+        // sectors left without a stock: tried and nothing passed the rules, or not reached (the most stocks was reached first)
+        var empty = secs.filter(function (s) { return !picks.some(function (p) { return p.k === s.k; }) && skipped.some(function (x) { return x.k === s.k; }); });
+        var unreached = secs.filter(function (s) { return !picks.some(function (p) { return p.k === s.k; }) && empty.indexOf(s) < 0; }).length;
+        if (o.mode === 'all') {
+            var got = uniq(picks.map(function (p) { return p.k; })).length, none = ranked.length - secs.length, bits = [];
+            if (none > 0) bits.push(none + ' sector' + (none === 1 ? ' has' : 's have') + ' no buy call today');
+            if (empty.length) bits.push(empty.map(function (s) { return s.n; }).join(', ') + ': no stock passed the rules for ' + R.n.toLowerCase() + ' risk');
+            if (unreached) bits.push(unreached + ' more beyond the ' + maxN + ' stocks you set');
+            notes.push('Every sector with a buy call: the best stock in each of ' + got + ' sector' + (got === 1 ? '' : 's') + (bits.length ? ' (' + bits.join('; ') + ')' : ''));
+        } else empty.forEach(function (s) { notes.push(s.n + ': no stock passed the rules for a ' + R.n.toLowerCase() + ' plan'); });
+        return done();
+    }
+    /** The recommended stocks of one sector in the order the planner takes them, with why a stock is left out (for the sector preview). */
+    function sectorStocks(cands, k, o) {
+        var R = RISK[(o || {}).risk] || RISK.balanced, ex = {}, minConf = CONFN[R.minConf] || 0;
+        ((o || {}).exclude || []).forEach(function (s) { ex[s] = 1; });
+        return cands.filter(function (c) { return c.k === k; }).sort(function (a, b) { return (b.score || 0) - (a.score || 0); }).map(function (c) {
+            var why = ex[c.sym] ? 'left out by you' : c.tone == null ? 'no call yet' : c.tone < 0 ? 'its call is ' + (c.tone < -1 ? 'Sell' : 'Reduce') : c.tone === 0 ? (c.score >= 55 ? 'Hold — used only when buy calls are few' : 'its call is Hold')
+                : isNum(c.vol) && c.vol > R.maxVol ? 'swings too much for ' + R.n.toLowerCase() + ' risk' : (CONFN[c.conf] || 0) < minConf ? 'low confidence (earnings not read)' : '';
+            return { sym: c.sym, n: c.n, score: c.score, tone: c.tone, conf: c.conf, ok: !why, why: why };
+        });
     }
     function uniq(a) { var o = {}, out = []; a.forEach(function (x) { if (!o[x]) { o[x] = 1; out.push(x); } }); return out; }
 
@@ -343,6 +390,84 @@
         if (inv < total - 0.005) notes.push(pct(total - inv, 0) + ' more stays in cash — the limits per stock and per sector do not allow more with these stocks');
         return { w: w.map(function (v) { return round(v, 6); }), cash: round(1 - inv, 6), capped: inv < total - 0.005, notes: notes, cap: capV, capS: capS };
     }
+    // ─────────────── your own mix: set a share, the rest follows ───────────────
+    /**
+     * base [] (the planner's weights), locks {i: share} (the shares you set), total (the part in shares = 1 − cash) →
+     * {w [], cash, notes [], scaled (your shares did not fit and were scaled down)}. The shares you set stay as they are;
+     * every other stock shares what is left in the planner's proportions (equally when the planner gave them nothing).
+     */
+    function adjust(base, locks, total) {
+        var n = base.length, w = new Array(n), L = 0, free = [], notes = [], i, scale = 1;
+        locks = locks || {};
+        for (i = 0; i < n; i++) { if (locks[i] != null && isNum(+locks[i])) L += Math.max(0, +locks[i]); else free.push(i); }
+        if (L > total + 1e-9) { scale = total / L; notes.push('The shares you set add up to ' + pct(L, 1) + ' — more than the ' + pct(total, 0) + ' in shares, so they were scaled down to fit'); }
+        for (i = 0; i < n; i++) if (locks[i] != null && isNum(+locks[i])) w[i] = Math.max(0, +locks[i]) * scale;
+        var left = Math.max(0, total - L * scale), B = 0;
+        free.forEach(function (k) { B += Math.max(0, base[k] || 0); });
+        free.forEach(function (k) { w[k] = B > 1e-12 ? Math.max(0, base[k] || 0) / B * left : left / free.length; });
+        if (!free.length && left > 0.0005) notes.push(pct(left, 1) + ' more stays in cash — every stock has a share you set');
+        var inv = sum(w);
+        return { w: w.map(function (v) { return round(v, 6); }), cash: round(1 - inv, 6), notes: notes, scaled: scale < 1 };
+    }
+    /** Set a whole sector's share: its stocks keep their proportions → locks {i: share} for adjust(). */
+    function sectorLocks(w, sec, k, share) {
+        var idx = [], S = 0, out = {};
+        sec.forEach(function (s, i) { if (s === k) { idx.push(i); S += w[i] || 0; } });
+        idx.forEach(function (i) { out[i] = S > 1e-12 ? (w[i] || 0) / S * share : share / idx.length; });
+        return out;
+    }
+    /** Warnings for a mix you set: a stock or a sector above the risk level's limits, a lot in cash. */
+    function mixNotes(w, sec, names, cap, capS, cash) {
+        var out = [], by = {};
+        w.forEach(function (v, i) { by[sec[i]] = (by[sec[i]] || 0) + v; if (v > cap + 0.0005) out.push(names[i] + ' holds ' + pct(v, 1) + ' — above the ' + pct(cap, 0) + ' a stock usually gets at this risk level'); });
+        Object.keys(by).forEach(function (k) { if (by[k] > capS + 0.0005) out.push(k + ' holds ' + pct(by[k], 1) + ' — above the ' + pct(capS, 0) + ' a sector usually gets'); });
+        if (cash > 0.3) out.push(pct(cash, 0) + ' in cash grows only at the cash rate — the goal needs the money in shares');
+        return out;
+    }
+
+    // ─────────────── boosters: faster growth for the short term, bigger swings ───────────────
+    /**
+     * cands [{sym, n, k, sn, score, tone, conf, beta, vol, cagrHist, secScore, ret3 (move over 3 months)}], have {sym: 1} (already in the plan),
+     * o {market, rf, portMu (the plan's expected growth), exclude [], n, minBeta (1.1)} → the accelerators, best first, at most 2 per sector:
+     *   kind 'both'   — moves more than the market (beta ≥ minBeta) AND expected to grow faster than the plan;
+     *   kind 'beta'   — high beta, expected growth close to the plan's (within 3 points): rises faster when the market rises;
+     *   kind 'growth' — expected to grow faster than the plan, moving about with the market (beta ≥ 0.9).
+     * Only buy calls (or a Hold with a score of 58+). [{…cand, mu, betaUsed, muParts, boost, kind, why []}]
+     */
+    function boosters(cands, have, o) {
+        o = o || {};
+        var ex = {}, out = [], per = {}, minB = o.minBeta || 1.1, pm = o.portMu;
+        (o.exclude || []).forEach(function (s) { ex[s] = 1; });
+        cands.forEach(function (c) {
+            if (have[c.sym] || ex[c.sym] || c.tone == null || c.tone < 0 || (c.tone === 0 && !(c.score >= 58))) return;
+            var e = expReturn(c, { market: o.market, rf: o.rf }), b = isNum(c.beta) ? c.beta : null;
+            if (b == null) return;
+            var hiB = b >= minB, fast = pm == null || e.mu >= pm + 0.005;
+            var kind = hiB && fast ? 'both' : hiB && (pm == null || e.mu >= pm - 0.03) ? 'beta' : fast && b >= 0.9 ? 'growth' : null;
+            if (!kind) return;
+            var r3 = isNum(c.ret3) ? c.ret3 : null;
+            var boost = e.mu * 100 + 10 * (b - 1) + 12 * clamp(r3 || 0, -0.3, 0.6) + ((c.score || 50) - 60) / 4 + (kind === 'both' ? 3 : 0);
+            var why = [{ t: 'Beta ' + b.toFixed(2) + (b >= 1.05 ? ' — moves about ' + b.toFixed(1) + '× Nifty' : ' — moves with the market'), g: hiB ? 1 : 0 },
+                { t: 'Expected about ' + pct(e.mu, 0) + ' a year' + (pm != null ? ' (the plan: ' + pct(pm, 0) + ')' : ''), g: fast ? 1 : 0 }];
+            if (r3 != null) why.push({ t: (r3 >= 0 ? 'Up ' : 'Down ') + pct(Math.abs(r3), 0) + ' in 3 months', g: r3 > 0.05 ? 1 : r3 < -0.05 ? -1 : 0 });
+            why.push({ t: (c.tone > 0 ? 'Buy' : 'Hold') + ' call, score ' + c.score + (c.conf ? ' (' + c.conf + ' confidence)' : ''), g: c.tone > 0 ? 1 : 0 });
+            if (isNum(c.vol)) why.push({ t: 'Swings ' + pct(c.vol, 0) + ' a year', g: c.vol > 0.45 ? -1 : 0 });
+            out.push(Object.assign({}, c, { mu: e.mu, betaUsed: e.beta, muParts: e.parts, boost: round(boost, 1), kind: kind, why: why }));
+        });
+        out.sort(function (a, b) { return b.boost - a.boost; });
+        return out.filter(function (c) { per[c.k] = (per[c.k] || 0) + 1; return per[c.k] <= 2; }).slice(0, o.n || 8);
+    }
+    /** Which stock of the plan a booster could replace: the slowest expected grower in its sector, else in the whole plan. picks [{sym, k, mu}] → index or −1. */
+    function swapFor(b, picks) {
+        var best = -1, same = false;
+        picks.forEach(function (p, i) {
+            if (p.booster || p.sym === b.sym) return;
+            var s = p.k === b.k;
+            if (best < 0 || (s && !same) || (s === same && (p.mu || 0) < (picks[best].mu || 0))) { best = i; same = s; }
+        });
+        return best;
+    }
+
     function portfolio(w, mu, cov, cash, cashRate) {
         var n = w.length, m = (cash || 0) * (cashRate != null ? cashRate : TAX.cashRate), v = 0, i, j;
         for (i = 0; i < n; i++) { m += w[i] * mu[i]; for (j = 0; j < n; j++) v += w[i] * w[j] * cov[i][j]; }
@@ -522,6 +647,176 @@
         return { stop: stop, target: isNum(pl.target) && pl.target > p ? pl.target : null, goalPrice: rate != null ? p * Math.pow(1 + rate, years) : null, trail: trail, entry: isNum(pl.entry) && pl.entry < p ? pl.entry : null };
     }
 
+    // ─────────────── the trade book: paper trading and real trades ───────────────
+    /** India's financial year (April–March) of a day number: the calendar year it starts in. */
+    function fyOf(day) { var d = new Date(day * 86400000), y = d.getUTCFullYear(); return d.getUTCMonth() >= 3 ? y : y - 1; }
+    /**
+     * trades [{day, side DEPOSIT|WITHDRAW|BUY|SELL, sym, n, k, qty, price, cost, amount, why}] (in the order they were made) →
+     * {pos {sym: {qty, cost (what the shares held cost), avg, lots [{qty, price, day}], first}}, cash, deposits, realized, costs, tax (estimated),
+     *  fy {year: {st, lt}}, nBuy, nSell, start, lastRebal, topups}. A sale uses the oldest shares first (FIFO); held 365 days or more = long-term.
+     * Tax per financial year: short-term losses offset long-term gains, the long-term exemption once a year (an estimate, not a tax return).
+     */
+    function book(trades, t) {
+        t = t || TAX;
+        var pos = {}, cash = 0, deposits = 0, realized = 0, costs = 0, fy = {}, nBuy = 0, nSell = 0, start = null, lastRebal = null, topups = 0;
+        (trades || []).forEach(function (x) {
+            if (start == null || x.day < start) start = x.day;
+            if (x.side === 'DEPOSIT' || x.side === 'WITHDRAW') {
+                var a = x.side === 'DEPOSIT' ? x.amount : -x.amount;
+                cash += a; deposits += a; if (x.why === 'Top-up') topups++;
+                return;
+            }
+            if (x.why === 'Rebalance' && (lastRebal == null || x.day > lastRebal)) lastRebal = x.day;
+            var p = pos[x.sym] || (pos[x.sym] = { sym: x.sym, n: x.n || x.sym, k: x.k, qty: 0, cost: 0, lots: [], first: x.day });
+            var c = isNum(x.cost) ? x.cost : x.qty * x.price * t.cost;
+            costs += c;
+            if (x.side === 'BUY') { cash -= x.qty * x.price + c; p.qty += x.qty; p.cost += x.qty * x.price; p.lots.push({ qty: x.qty, price: x.price, day: x.day }); nBuy++; }
+            else if (x.side === 'SELL') {
+                var q = Math.min(x.qty, p.qty), left = q;
+                cash += q * x.price - c; p.qty -= q; nSell++;
+                while (left > 0 && p.lots.length) {
+                    var lot = p.lots[0], take = Math.min(lot.qty, left), gain = take * (x.price - lot.price), f = fy[fyOf(x.day)] || (fy[fyOf(x.day)] = { st: 0, lt: 0 });
+                    f[x.day - lot.day >= 365 ? 'lt' : 'st'] += gain; realized += gain; p.cost -= take * lot.price; lot.qty -= take; left -= take;
+                    if (lot.qty <= 0) p.lots.shift();
+                }
+            }
+        });
+        var tax = 0;
+        Object.keys(fy).forEach(function (y) { var st = fy[y].st, lt = fy[y].lt; if (st < 0) { lt += st; st = 0; } tax += st * t.stcg + Math.max(0, lt - t.exempt) * t.ltcg; });
+        Object.keys(pos).forEach(function (s) { var p = pos[s]; p.avg = p.qty > 0 ? p.cost / p.qty : 0; });
+        return { pos: pos, cash: cash, deposits: deposits, realized: realized, costs: costs, tax: tax, fy: fy, nBuy: nBuy, nSell: nSell, start: start, lastRebal: lastRebal, topups: topups };
+    }
+    /** What the book is worth at `prices` {sym: price} (a stock without a price counts at what it cost). */
+    function bookValue(b, prices) {
+        var v = b.cash;
+        Object.keys(b.pos).forEach(function (s) { var p = b.pos[s]; if (p.qty > 0) v += p.qty * (isNum(prices[s]) ? prices[s] : p.avg); });
+        return v;
+    }
+    /**
+     * The money in and the buys of a plan (or a top-up): amount, rows [{sym, n, k, qty, price}], day → trades [DEPOSIT, BUY …]. Costs are paid
+     * from the cash; when the whole shares and their costs would need more than the money, the largest position gives up a share at a time.
+     */
+    function buyTrades(amount, rows, day, t, why) {
+        t = t || TAX;
+        var r = rows.filter(function (x) { return x.qty > 0 && x.price > 0; }).map(function (x) { return Object.assign({}, x); });
+        function need() { var s = 0; r.forEach(function (x) { s += x.qty * x.price * (1 + t.cost); }); return s; }
+        for (var g = 0; g < 20000 && amount > 0 && need() > amount + 1e-6; g++) {
+            var big = r.slice().sort(function (a, b) { return b.qty * b.price - a.qty * a.price; })[0];
+            if (!big || big.qty <= 0) break;
+            big.qty--;
+        }
+        var out = amount > 0 ? [{ day: day, side: 'DEPOSIT', amount: amount, why: why === 'Top-up' ? 'Top-up' : 'Start' }] : [];
+        r.forEach(function (x) { if (x.qty > 0) out.push({ day: day, side: 'BUY', sym: x.sym, n: x.n, k: x.k, qty: x.qty, price: x.price, cost: round(x.qty * x.price * t.cost, 2), why: why || 'Plan buy' }); });
+        return out;
+    }
+    /** How far the holdings are from `target` {sym: share} (the rest is meant to be cash): {value, max (largest gap, cash included), rows [{sym, now, target, drift}], cash {now, target}}. */
+    function drift(b, prices, target) {
+        var V = bookValue(b, prices), rows = [], seen = {}, mx = 0, st = 0;
+        Object.keys(target || {}).forEach(function (s) { st += target[s] || 0; });
+        Object.keys(b.pos).concat(Object.keys(target || {})).forEach(function (s) {
+            if (seen[s]) return; seen[s] = 1;
+            var p = b.pos[s], q = p ? p.qty : 0, px = isNum(prices[s]) ? prices[s] : p ? p.avg : 0, tg = (target || {})[s] || 0;
+            if (!q && !tg) return;
+            var now = V > 0 ? q * px / V : 0;
+            rows.push({ sym: s, now: now, target: tg, drift: now - tg });
+            mx = Math.max(mx, Math.abs(now - tg));
+        });
+        var cash = { now: V > 0 ? b.cash / V : 0, target: Math.max(0, 1 - st) };
+        mx = Math.max(mx, Math.abs(cash.now - cash.target));
+        return { value: V, max: mx, rows: rows, cash: cash };
+    }
+    /**
+     * Trades that bring the holdings back to `target` {sym: share} (the rest is cash) at `prices` {sym: price}. o {threshold (only stocks more than
+     * this far off — 0.02 = 2 points; a stock leaving or joining always trades), day, t, meta {sym: {n, k}}, why} →
+     * {rows [{sym, n, k, qty, price, now, target, drift, side, tq (shares), value, after, note}], trades [], value, driftMax, turnover, costs, taxEst, cashAfter}.
+     * Sales first (they pay for the buys), the most under-weight stock is bought first, whole shares, the cash never below zero.
+     */
+    function rebalance(trades, prices, target, o) {
+        o = o || {};
+        var t = o.t || TAX, th = o.threshold != null ? o.threshold : 0.02, meta = o.meta || {}, why = o.why || 'Rebalance';
+        var b = book(trades, t), dr = drift(b, prices, target), V = dr.value;
+        var rows = dr.rows.map(function (d) {
+            var s = d.sym, p = b.pos[s] || { qty: 0 }, px = prices[s], m = meta[s] || {};
+            var r = { sym: s, n: m.n || p.n || s, k: m.k || p.k, qty: p.qty || 0, price: px, now: d.now, target: d.target, drift: d.drift, side: '', tq: 0, value: 0 };
+            if (!isNum(px) || px <= 0) { r.note = 'no price today — left as it is'; return r; }
+            if (!(Math.abs(d.drift) > th || (d.target === 0 && r.qty > 0) || (r.qty === 0 && d.target > 0))) return r;
+            var want = d.target > 0 ? Math.floor(d.target * V / px) : 0;
+            if (want < r.qty) { r.side = 'SELL'; r.tq = r.qty - want; } else if (want > r.qty) { r.side = 'BUY'; r.tq = want - r.qty; }
+            return r;
+        });
+        var out = [], cash = b.cash, costs = 0, turnover = 0;
+        rows.filter(function (r) { return r.side === 'SELL'; }).forEach(function (r) {
+            var c = round(r.tq * r.price * t.cost, 2); cash += r.tq * r.price - c; costs += c; r.value = r.tq * r.price; turnover += r.value;
+            out.push({ day: o.day, side: 'SELL', sym: r.sym, n: r.n, k: r.k, qty: r.tq, price: r.price, cost: c, why: why });
+        });
+        // more cash than the mix wants (sales, top-ups, a stock taken out): it goes to the stocks below their share, even within the threshold
+        if (cash - dr.cash.target * V > th * V) rows.forEach(function (r) {
+            if (r.side || !isNum(r.price) || !(r.price > 0) || !(r.target > 0)) return;
+            var want = Math.floor(r.target * V / r.price);
+            if (want > r.qty) { r.side = 'BUY'; r.tq = want - r.qty; r.note = 'from the extra cash'; }
+        });
+        rows.filter(function (r) { return r.side === 'BUY'; }).sort(function (a, b) { return a.drift - b.drift; }).forEach(function (r) {
+            var max = Math.floor(Math.max(0, cash) / (r.price * (1 + t.cost)));
+            if (r.tq > max) { r.tq = max; r.note = 'fewer — the cash ran out'; }
+            if (r.tq <= 0) { r.side = ''; r.tq = 0; return; }
+            cash -= r.tq * r.price * (1 + t.cost);
+        });
+        // whole shares leave cash over: when trading anyway, spend it a share at a time on the stock furthest below its share
+        var cashT = dr.cash.target * V;
+        if (rows.some(function (r) { return r.side; })) {
+            for (var g = 0; g < 2000; g++) {
+                var best = null, bg = 0;
+                rows.forEach(function (r) {
+                    if (r.side === 'SELL' || !isNum(r.price) || !(r.price > 0) || !(r.target > 0)) return;
+                    var held = r.qty + (r.side === 'BUY' ? r.tq : 0), gap = r.target * V - held * r.price, need = r.price * (1 + t.cost);
+                    if (gap > r.price / 2 && cash - need >= Math.max(0, cashT - need / 2) && gap > bg) { best = r; bg = gap; }
+                });
+                if (!best) break;
+                if (!best.side) { best.side = 'BUY'; best.note = 'from the cash left over'; }
+                best.tq++; cash -= best.price * (1 + t.cost);
+            }
+        }
+        rows.filter(function (r) { return r.side === 'BUY'; }).sort(function (a, b) { return a.drift - b.drift; }).forEach(function (r) {
+            var c = round(r.tq * r.price * t.cost, 2); costs += c; r.value = r.tq * r.price; turnover += r.value;
+            out.push({ day: o.day, side: 'BUY', sym: r.sym, n: r.n, k: r.k, qty: r.tq, price: r.price, cost: c, why: why });
+        });
+        cash = b.cash; out.forEach(function (x) { cash += x.side === 'SELL' ? x.qty * x.price - x.cost : -(x.qty * x.price + x.cost); });
+        var after = book(trades.concat(out), t), V2 = bookValue(after, prices);
+        rows.forEach(function (r) { var p = after.pos[r.sym]; r.after = V2 > 0 && isNum(r.price) ? (p ? p.qty : 0) * r.price / V2 : r.now; });
+        rows.sort(function (a, b) { return (b.side ? 1 : 0) - (a.side ? 1 : 0) || Math.abs(b.drift) - Math.abs(a.drift); });
+        return { rows: rows, trades: out, value: V, driftMax: dr.max, turnover: turnover, costs: costs, taxEst: Math.max(0, after.tax - b.tax), cashAfter: cash };
+    }
+    /**
+     * The book's value on every day from its first trade, against the same money put in Nifty on the same days: trades on their day, closes carried
+     * forward. days [], priceAt(sym, i) → close or null, benchAt(i) → Nifty or null → [{i, day, v (null until every stock has a price), nifty, dep}].
+     */
+    function replay(trades, days, priceAt, benchAt) {
+        var tr = (trades || []).map(function (x, k) { return { x: x, k: k }; }).sort(function (a, b) { return a.x.day - b.x.day || a.k - b.k; }).map(function (y) { return y.x; });
+        var k = 0, qty = {}, cash = 0, dep = 0, units = 0, last = {}, lastB = null, out = [], started = false;
+        for (var i = 0; i < days.length; i++) {
+            var d = days[i], bp = benchAt ? benchAt(i) : null;
+            if (bp != null) lastB = bp;
+            while (k < tr.length && tr[k].day <= d) {
+                var x = tr[k++]; started = true;
+                if (x.side === 'DEPOSIT') { cash += x.amount; dep += x.amount; if (lastB) units += x.amount / lastB; }
+                else if (x.side === 'WITHDRAW') { cash -= x.amount; dep -= x.amount; if (lastB) units = Math.max(0, units - x.amount / lastB); }
+                else if (x.side === 'BUY') { cash -= x.qty * x.price + (x.cost || 0); qty[x.sym] = (qty[x.sym] || 0) + x.qty; }
+                else if (x.side === 'SELL') { cash += x.qty * x.price - (x.cost || 0); qty[x.sym] = (qty[x.sym] || 0) - x.qty; }
+            }
+            if (!started) continue;
+            var v = cash, ok = true;
+            Object.keys(qty).forEach(function (s) {
+                if (!(qty[s] > 0)) return;
+                var c = priceAt(s, i);
+                if (c != null) last[s] = c;
+                if (last[s] == null) { ok = false; return; }
+                v += qty[s] * last[s];
+            });
+            out.push({ i: i, day: d, v: ok ? v : null, nifty: lastB != null ? units * lastB : null, dep: dep });
+        }
+        return out;
+    }
+
     // ─────────────── tracking a saved plan ───────────────
     /** The band at a fractional month (linear between months). */
     function bandAt(bands, m) {
@@ -553,8 +848,16 @@
             if (x.tone != null && x.tone < 0) sig.push({ sym: h.sym, n: h.n, k: 'call', tone: -1, t: 'Its call is now ' + (x.tone < -1 ? 'Sell' : 'Reduce') + ' — review' });
             if (x.secDir != null && x.secDir < 0) sig.push({ sym: h.sym, n: h.n, k: 'sector', tone: 0, t: 'Its sector has turned down' });
         });
-        var invested = plan.amount + (plan.monthly || 0) * Math.floor(elapsed), gain = value - invested;
+        realized += plan.realizedBook || 0;
+        var invested = isNum(plan.deposits) ? plan.deposits : plan.amount + (plan.monthly || 0) * Math.floor(elapsed), gain = value - invested;
         var b = plan.bands ? bandAt(plan.bands, Math.min(elapsed, plan.bands.p50.length - 1)) : null, pos = null;
+        // the trade book's own checks: the mix drifted, three months since the last rebalance, a monthly top-up due
+        if (isNum(plan.drift) && plan.drift >= (plan.driftLimit || 0.05)) sig.push({ k: 'rebalance', tone: -1, t: 'The mix has drifted ' + round(plan.drift * 100, 1) + ' points from the plan — rebalance' });
+        else if (isNum(plan.lastRebal) && today - plan.lastRebal >= 91) sig.push({ k: 'rebalance', tone: 0, t: 'Three months since the mix was last set — check it and rebalance' });
+        if (plan.monthly > 0 && isNum(plan.topups)) {
+            var due = Math.floor(elapsed) - plan.topups;
+            if (due >= 1) sig.push({ k: 'topup', tone: 0, t: 'A monthly top-up of ' + inr(plan.monthly) + ' is due' + (due > 1 ? ' (' + due + ' months not added yet)' : '') });
+        }
         if (b && b.p95 - b.p5 < Math.max(1, value) * 0.01) pos = { k: 'on', n: 'On track', tone: 1 };   // the first days: every future is still at the start
         else if (b) pos = value >= b.p75 ? { k: 'ahead', n: 'Ahead of plan', tone: 2 } : value >= b.p25 ? { k: 'on', n: 'On track', tone: 1 } : value >= b.p5 ? { k: 'behind', n: 'Behind plan', tone: -1 } : { k: 'far', n: 'Well behind plan', tone: -2 };
         if (gain >= plan.target) sig.unshift({ k: 'goal', tone: 2, t: 'The goal is reached (' + inr(gain) + ' profit) — sell, or move it to something safer' });
@@ -568,6 +871,8 @@
         fv: fv, needed: needed, taxOn: taxOn, alignReturns: alignReturns, stats: stats, covariance: covariance, expReturn: expReturn,
         rankSectors: rankSectors, pickStocks: pickStocks, project: project, allocate: allocate, portfolio: portfolio,
         rng: rng, hash: hash, blocks: blocks, simulate: simulate, verdict: verdict, rollingCagr: rollingCagr, variants: variants,
-        orders: orders, buySchedule: buySchedule, exitFor: exitFor, bandAt: bandAt, track: track, quant: quant, clamp: clamp
+        orders: orders, buySchedule: buySchedule, exitFor: exitFor, bandAt: bandAt, track: track, quant: quant, clamp: clamp,
+        adjust: adjust, sectorLocks: sectorLocks, mixNotes: mixNotes, boosters: boosters, swapFor: swapFor, sectorStocks: sectorStocks,
+        fyOf: fyOf, book: book, bookValue: bookValue, buyTrades: buyTrades, drift: drift, rebalance: rebalance, replay: replay
     };
 });
