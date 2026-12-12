@@ -201,6 +201,7 @@ var ISX = (function () {
         X.DRIVERS.forEach(function (d) { var h = H[d.s]; if (h && h.s) DRV[d.s] = X.alignTo(days, h.s); });
         checkAlerts();
         ISXM.afterCompute();
+        ISXR.afterCompute();
     }
     function rows() {
         return visibleSectors().map(function (s) { return RES[s.k] || { sec: s, A: null }; });
@@ -281,7 +282,7 @@ var ISX = (function () {
             '<select class="sx-tail" title="Tail length"><option value="4">4-period tail</option><option value="8">8-period tail</option><option value="12">12-period tail</option></select></div>' +
             '<div class="sx-rrg"></div><div class="sx-legend"></div></div>' +
             '<div class="sx-card sx-setups-card"><div class="sx-h"><b>Buy setups</b><span class="muted">signals now and the ones close, with the level that has to be crossed</span></div><div class="sx-setups"></div></div></div>' +
-            ISXM.cardHtml() +
+            ISXM.cardHtml() + ISXR.cardHtml() +
             '<div class="sx-card sx-tbl-card"><div class="sx-h"><b>Sector scoreboard</b><span class="muted">click a sector for its page</span><span class="sp"></span>' +
             '<button class="btn sm sx-add" title="Your own basket of stocks, tracked like a sector"><i class="fas fa-plus"></i> Add a theme</button>' +
             '<button class="btn sm sx-xls" title="Export the scoreboard"><i class="fas fa-file-excel"></i> Excel</button></div><div class="sx-tbl"></div></div>' +
@@ -307,10 +308,13 @@ var ISX = (function () {
         var si = ISXS.init({ S: S, save: save, H: function (s) { return H[s]; }, sectors: sectors, lastAt: function () { return lastAt; }, select: select, enc: enc, dec: dec,
             visible: function (sec) { return S.show === 'all' || (S.show === 'theme' ? sec.g !== 'sector' : sec.g === 'sector'); },
             repaintCard: function (scroll) { ISXM.paintMap(); var c = scroll && el.querySelector('.sx-mv-card'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
+        var ri = ISXR.init({ el: function () { return el; }, S: S, save: save, res: function () { return RES; }, cal: function () { return CAL; }, sectors: sectors, secOf: secOf, lastAt: function () { return lastAt; }, busy: function () { return busy; },
+            visible: function (sec) { return S.show === 'all' || (S.show === 'theme' ? sec.g !== 'sector' : sec.g === 'sector'); }, aiCard: aiCard, running: running, ticking: ticking });
         ISXM.wireCard(el.querySelector('.sx-mv-card'));
+        ISXR.wireCard(el.querySelector('.sx-ideas'));
         compute(); paintAll();
         // the copy kept in DuckDB first (prices, the last AI outlook), then only what is missing is read
-        Promise.all([loadPx().then(null, function () { return 0; }), mi.then(null, function () { /* none */ }), si.then(null, function () { /* none */ })]).then(function (r) {
+        Promise.all([loadPx().then(null, function () { return 0; }), mi.then(null, function () { /* none */ }), si.then(null, function () { /* none */ }), ri.then(null, function () { /* none */ })]).then(function (r) {
             if (r[0]) { compute(); paintAll(); }
             paintKeepNote();
             showSavedOutlook();
@@ -342,7 +346,7 @@ var ISX = (function () {
         }, 300000);
     }
 
-    function paintAll() { if (!el) return; paintStatus(); paintSeg(); paintHero(); ISXM.paintSince(); paintRrg(); paintSetups(); ISXM.paintMap(); paintTable(); paintDetail(); paintBell(); }
+    function paintAll() { if (!el) return; paintStatus(); paintSeg(); paintHero(); ISXM.paintSince(); paintRrg(); paintSetups(); ISXM.paintMap(); ISXR.paintIdeas(); paintTable(); paintDetail(); paintBell(); }
     function paintSeg() {
         Array.prototype.forEach.call(el.querySelectorAll('.sx-rrgm [data-m]'), function (b) { b.classList.toggle('on', b.getAttribute('data-m') === S.rrg); });
         Array.prototype.forEach.call(el.querySelectorAll('.sx-show [data-s]'), function (b) { b.classList.toggle('on', b.getAttribute('data-s') === S.show); });
@@ -581,7 +585,7 @@ var ISX = (function () {
             '<div class="sx-dact"><button class="btn btn-primary sm sx-al"><i class="fas fa-bell"></i> Alerts</button><button class="btn sm sx-ai"><i class="fas fa-wand-magic-sparkles"></i> AI brief</button>' +
             '<button class="btn sm sx-watch" title="An agent that collects this sector\'s news on a schedule"><i class="fas fa-satellite-dish"></i> Watch with an agent</button><button class="btn sm sx-web"><i class="fas fa-magnifying-glass"></i> Search the web</button>' +
             '<button class="btn sm sx-keep" title="Keep this analysis in a knowledge base"><i class="fas fa-book-bookmark"></i> Keep</button>' + (sec.g === 'custom' ? '<button class="btn sm btn-danger sx-del"><i class="fas fa-trash"></i></button>' : '') + '</div></div>' +
-            ISXM.detailHtml(r) + ISXS.detailHtml(r) +
+            ISXR.detailHtml(r) + ISXM.detailHtml(r) + ISXS.detailHtml(r) +
             '<div class="sx-d2"><div>' +
             '<div class="sx-sub"><b>Price</b><span class="muted"> with the 50 and 200-day averages</span><span class="sp"></span><div class="sd-r sx-rng">' + [[63, '3M'], [126, '6M'], [250, '1Y'], [500, '2Y']].map(function (x) { return '<button data-r="' + x[0] + '" class="' + (chartRange === x[0] ? 'on' : '') + '">' + x[1] + '</button>'; }).join('') + '</div></div>' +
             '<div class="sx-chart sx-c1"></div>' +
@@ -621,6 +625,7 @@ var ISX = (function () {
         drawRs(box.querySelector('.sx-c2'), r);
         ISXM.wireDetail(box, r);
         ISXS.wireDetail(box, r);
+        ISXR.wireDetail(box, r);
         paintEvidence(sec.k);
         paintBrief(sec.k);
         loadNews(sec.k);
@@ -821,7 +826,8 @@ var ISX = (function () {
                     { n: 'S3', title: 'Macro drivers', url: 'https://finance.yahoo.com', text: driversText() || 'not available' },
                     { n: 'S4', title: 'Market backdrop', url: 'https://finance.yahoo.com', text: backdropText() },
                     { n: 'S5', title: 'Movements — when each sector turned, what turned it, how long moves like it lasted', url: 'https://finance.yahoo.com', text: ISXM.movementText(list) || 'not available' },
-                    { n: 'S6', title: 'Seasonality — this month and next month in each of the last years', url: 'https://finance.yahoo.com', text: ISXS.seasonText(list) || 'not available' }
+                    { n: 'S6', title: 'Seasonality — this month and next month in each of the last years', url: 'https://finance.yahoo.com', text: ISXS.seasonText(list) || 'not available' },
+                    { n: 'S7', title: 'Stock calls — the strongest and weakest stocks by earnings, valuation, trend and sector', url: 'https://www.screener.in', text: ISXR.callsText(null, 8) || 'not available' }
                 ],
                 query: 'Write a sector rotation outlook for Indian equities for the next 1–3 months (' + new Date().toDateString() + ').\n' +
                     '1. **Where the money is moving** — a table: sector, growth score, rotation quadrant, 3-month return vs Nifty, the main driver (with a source).\n' +
@@ -831,7 +837,8 @@ var ISX = (function () {
                     '5. **Events that can move sectors** in the coming weeks (RBI policy, results season, Budget, monthly auto sales, US Fed, crude, rupee).\n' +
                     '6. **Recent turns** — the sectors that turned up or down lately [S5], what caused it and how long such moves usually last.\n' +
                     '7. **Seasonal pattern** — which sectors usually do well or badly this month and next month [S6] (years up, average), and whether this year is following it. Past patterns need not repeat.\n' +
-                    'Take every number from [S1]–[S6]; do not invent prices. Cite the news. This is information, not investment advice.'
+                    '8. **Stocks to look at** — from the strongest and weakest calls in [S7]: what supports each call, and what to check in their results.\n' +
+                    'Take every number from [S1]–[S7]; do not invent prices. Cite the news. This is information, not investment advice.'
             });
         }).then(function (d) {
             clearInterval(tm);
@@ -886,8 +893,9 @@ var ISX = (function () {
                 web: true, maxUses: 6, purpose: 'sector_brief', country: 'IN',
                 context: [{ n: 'S1', title: sec.n + ' sector — price analysis today', url: 'https://finance.yahoo.com', text: s1 }, { n: 'S2', title: sec.n + ' — its stocks', url: 'https://finance.yahoo.com', text: s2 || 'not available' }, { n: 'S3', title: 'Drivers', url: 'https://finance.yahoo.com', text: s3 || 'none' },
                     { n: 'S4', title: sec.n + ' — the move under way', url: 'https://finance.yahoo.com', text: s4 || 'no clear move' },
-                    { n: 'S5', title: sec.n + ' — this month and next month in past years', url: 'https://finance.yahoo.com', text: ISXS.seasonText([r]) || 'not available' }],
-                query: 'Brief on the ' + sec.n + ' sector of the Indian stock market (' + new Date().toDateString() + '):\n1. **What the prices say** — the trend, rotation and score from [S1], the move under way and how long such moves last from [S4].\n2. **Why it is moving** — the latest news, with sources.\n3. **What has to happen for a buying opportunity** — the trigger levels in [S1] plus the business catalysts ahead (results, policy, prices).\n4. **Risks**.\n5. **Stocks leading and lagging** from [S2].\nMention the seasonal pattern from [S5] in one line. Under 350 words. Use the numbers from [S1]–[S5]. This is information, not investment advice.'
+                    { n: 'S5', title: sec.n + ' — this month and next month in past years', url: 'https://finance.yahoo.com', text: ISXS.seasonText([r]) || 'not available' },
+                    { n: 'S6', title: sec.n + ' — its stocks: calls, results, valuation', url: 'https://www.screener.in', text: ISXR.callsText(k) || 'not available' }],
+                query: 'Brief on the ' + sec.n + ' sector of the Indian stock market (' + new Date().toDateString() + '):\n1. **What the prices say** — the trend, rotation and score from [S1], the move under way and how long such moves last from [S4].\n2. **Why it is moving** — the latest news, with sources.\n3. **What has to happen for a buying opportunity** — the trigger levels in [S1] plus the business catalysts ahead (results, policy, prices).\n4. **Risks**.\n5. **Stocks leading and lagging** from [S2].\nMention the seasonal pattern from [S5] in one line and the best / weakest stocks from [S6]. Under 400 words. Use the numbers from [S1]–[S6]. This is information, not investment advice.'
             });
         }).then(function (d) {
             clearInterval(tm);

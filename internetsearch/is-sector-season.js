@@ -582,9 +582,17 @@
         if (go) go.onclick = function (e) { e.preventDefault(); var o = st(); o.sel = r.sec.k; ctx.S.mv.view = 'month'; ctx.save(); ctx.repaintCard(true); };
     }
 
+    /** For the stock calls: this month's seasonal pattern of a sector ({tone, text}), when there are 3+ years. */
+    function seasonNow(k) {
+        var B = ctx ? build() : null, row = B ? rowOf(B, k) : null;
+        if (!row) return null;
+        var sm = X.seasonMonth(row.tab, curMonth(), st().years), s = sm.st;
+        if (s.n < 3) return null;
+        return { tone: s.label.tone > 0 ? 1 : s.label.tone < 0 ? -1 : 0, text: X.MONTHS_LONG[sm.month] + ' was up in ' + s.hits + ' of the last ' + s.n + ' years (average ' + pc(s.avg) + ', ' + s.label.n.toLowerCase() + ')' };
+    }
     function init(c) { ctx = c; st(); return load(); }
     window.ISXS = {
-        init: init, ctlHtml: ctlHtml, wireCtl: wireCtl, paint: paint, exportExcel: exportExcel, seasonText: seasonText, detailHtml: detailHtml, wireDetail: wireDetail,
+        init: init, seasonNow: seasonNow, ctlHtml: ctlHtml, wireCtl: wireCtl, paint: paint, exportExcel: exportExcel, seasonText: seasonText, detailHtml: detailHtml, wireDetail: wireDetail,
         state: function () { return { loaded: L.loaded, busy: !!L.busy, done: L.done, total: L.total, fails: L.fails, err: L.err, syms: Object.keys(LH).length, ver: L.ver, ss: ctx ? st() : null }; },
         _build: function () { return build(); }
     };
