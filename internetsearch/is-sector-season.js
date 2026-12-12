@@ -591,7 +591,16 @@
         return { tone: s.label.tone > 0 ? 1 : s.label.tone < 0 ? -1 : 0, text: X.MONTHS_LONG[sm.month] + ' was up in ' + s.hits + ' of the last ' + s.n + ' years (average ' + pc(s.avg) + ', ' + s.label.n.toLowerCase() + ')' };
     }
     function init(c) { ctx = c; st(); return load(); }
+    /** Nifty's long daily history ({d, c}) back `years` years: the copy kept on this PC, read once when it does not reach back. */
+    function benchLong(years) {
+        var from = needFrom(years), sym = X.BENCH.s;
+        return (L.loading || load()).then(function () {
+            if (!needs(sym, from, false)) return LH[sym] && LH[sym].s;
+            return fetchLong(sym, from).then(function () { persist(); L.ver++; return LH[sym].s; }, function () { return LH[sym] && LH[sym].s; });
+        });
+    }
     window.ISXS = {
+        benchLong: benchLong,
         init: init, seasonNow: seasonNow, ctlHtml: ctlHtml, wireCtl: wireCtl, paint: paint, exportExcel: exportExcel, seasonText: seasonText, detailHtml: detailHtml, wireDetail: wireDetail,
         state: function () { return { loaded: L.loaded, busy: !!L.busy, done: L.done, total: L.total, fails: L.fails, err: L.err, syms: Object.keys(LH).length, ver: L.ver, ss: ctx ? st() : null }; },
         _build: function () { return build(); }

@@ -43,7 +43,7 @@
 <body>
     <div class="topbar">
         <div class="brand"><i class="fas fa-globe"></i> Internet Search <small>PRIVATE</small> <small>v14.1.0</small></div>
-        <span class="top-tag">search anything · markets · sectors · knowledge · agents</span>
+        <span class="top-tag">search anything · markets · sectors · buy &amp; sell · knowledge · agents</span>
         <div class="spacer"></div>
         <button class="btn" id="is-apis-btn" type="button" onclick="window.ISP &amp;&amp; ISP.open()" title="Connect Serper, Brave, Tavily or SerpApi for faster, more reliable results"><i class="fas fa-plug-circle-bolt"></i> Search APIs</button>
         <a class="btn" href="settings.html"><i class="fas fa-gear"></i> Setup &amp; Keys</a>
@@ -60,6 +60,7 @@
             <div id="tab-search"></div>
             <div id="tab-markets"></div>
             <div id="tab-sectors"></div>
+            <div id="tab-plan"></div>
             <div id="tab-kb"></div>
             <div id="tab-agents"></div>
         </div>
@@ -181,16 +182,21 @@
     <script src="is-reco-engine.js"></script>
     <script src="is-sector-reco.js"></script>
     <script src="is-sectors.js"></script>
+    <script src="is-plan-engine.js"></script>
+    <script src="is-plan.js"></script>
     <script>
         (function () {
             var mounted = {};
             IS.addLauncher('launch-search', 'Search anything', 'fa-magnifying-glass', document.getElementById('tab-search'), function () { if (!mounted.s) { mounted.s = 1; ISS.mountLauncher(document.getElementById('tab-search')); } });
             IS.addLauncher('launch-markets', 'Markets', 'fa-chart-line', document.getElementById('tab-markets'), function () { if (!mounted.m) { mounted.m = 1; ISM.mountLauncher(document.getElementById('tab-markets')); } else ISM.onShow(); });
-            IS.addLauncher('launch-sectors', 'Sectors', 'fa-layer-group', document.getElementById('tab-sectors'), function () { if (!mounted.x) { mounted.x = 1; ISX.mountLauncher(document.getElementById('tab-sectors')); } else ISX.onShow(); });
+            // the planner runs on the Sectors tab's prices and calls: it mounts that tab (hidden) when it is opened first
+            function sectorsUp() { if (!mounted.x) { mounted.x = 1; ISX.mountLauncher(document.getElementById('tab-sectors')); return true; } return false; }
+            IS.addLauncher('launch-sectors', 'Sectors', 'fa-layer-group', document.getElementById('tab-sectors'), function () { if (!sectorsUp()) ISX.onShow(); });
+            IS.addLauncher('launch-plan', 'Buy & sell', 'fa-sack-dollar', document.getElementById('tab-plan'), function () { if (!mounted.p) { mounted.p = 1; ISPL.mountLauncher(document.getElementById('tab-plan'), sectorsUp); } else ISPL.onShow(); });
             IS.addLauncher('launch-kb', 'Knowledge', 'fa-book-bookmark', document.getElementById('tab-kb'), function () { if (!mounted.k) { mounted.k = 1; ISK.mountLauncher(document.getElementById('tab-kb')); } else ISK.refresh(); });
             IS.addLauncher('launch-agents', 'Agents', 'fa-robot', document.getElementById('tab-agents'), function () { if (!mounted.a) { mounted.a = 1; ISA.mountLauncher(document.getElementById('tab-agents')); } else ISA.paint(); });
             var start = (location.hash || '').replace('#', '');
-            IS.activate({ markets: 'launch-markets', sectors: 'launch-sectors', knowledge: 'launch-kb', agents: 'launch-agents' }[start] || 'launch-search');
+            IS.activate({ markets: 'launch-markets', sectors: 'launch-sectors', plan: 'launch-plan', knowledge: 'launch-kb', agents: 'launch-agents' }[start] || 'launch-search');
             ISA.startWatches();
             ISX.startBackground();
             ISP.paintHeaderBtn(); ISP.ready();

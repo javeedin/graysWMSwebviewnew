@@ -100,7 +100,9 @@ var ISC = (function () {
         w2_sx_ai: ['k', 'kind', 'sec', 'trade_day', 'title', 'text', 'sources_json', 'meta_json', 'saved_at', 'by_user'],
         w2_sx_news: ['k', 'sec', 'from_day', 'to_day', 'items_json', 'saved_at'],
         w2_sx_turns: ['sec', 'mv_mode', 'mv_sens', 'pivot_day', 'pkind', 'lvl', 'confirmed_day', 'first_seen', 'cause_json', 'saved_at'],
-        w2_sx_snap: ['trade_day', 'sec', 'score', 'quad', 'stg', 'outlook', 'dir', 'age', 'price', 'rs3m', 'met', 'saved_at']
+        w2_sx_snap: ['trade_day', 'sec', 'score', 'quad', 'stg', 'outlook', 'dir', 'age', 'price', 'rs3m', 'met', 'saved_at'],
+        // Buy & sell planner (is-plan.js): saved plans with their simulated futures, what was bought and sold
+        w2_sx_plans: ['plan_id', 'name', 'created_at', 'start_day', 'status', 'plan_json', 'saved_at', 'by_user']
     };
     var LS_KEY = 'is.store.v1';
     var DB = {
