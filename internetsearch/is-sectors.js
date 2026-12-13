@@ -1078,6 +1078,6 @@ var ISX = (function () {
     return {
         mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground,
         aiCard: aiCard, running: running, ticking: ticking, sectors: sectors, secOf: secOf, mounted: function () { return !!el; },
-        state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY, pxMode: pxMode, OUTLOOKS: OUTLOOKS, BRIEF: BRIEF }; }
+        state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY, DRV: DRV, pxMode: pxMode, OUTLOOKS: OUTLOOKS, BRIEF: BRIEF }; }
     };
 })();

@@ -31,7 +31,7 @@
         bold: { k: 'bold', n: 'Bold', nSec: 3, perSec: 3, maxStocks: 7, cap: 0.25, capS: 0.45, gamma: 1.6, delta: 0.5, lambda: 2, minConf: 'low', maxVol: 1.2, holdOk: true, cash: 0.02, why: 'fewer, stronger bets — bigger swings both ways' }
     };
     var MARKET = { cautious: { k: 'cautious', n: 'Cautious', r: 0.09 }, normal: { k: 'normal', n: 'Normal', r: 0.12 }, strong: { k: 'strong', n: 'Strong', r: 0.15 } };
-    var TAX = { stcg: 0.2, ltcg: 0.125, exempt: 125000, cost: 0.0015, cashRate: 0.065, rf: 0.065 };
+    var TAX = { stcg: 0.2, ltcg: 0.125, exempt: 125000, cost: 0.0015, cashRate: 0.065, rf: 0.065, fo: 0.3 };
     var CONFW = { high: 1, medium: 0.7, low: 0.45 };
     var CONFN = { low: 0, medium: 1, high: 2 };
 
@@ -191,7 +191,9 @@
             { t: 'Its sector (growth score ' + (isNum(a.secScore) ? a.secScore : '—') + ')', v: sec }];
         if (hist != null) parts.push({ t: 'Its own last two years (' + pct(a.cagrHist, 0) + ' a year, 20 % weight)', v: 0.2 * (hist - model) });
         if (raw !== mu) parts.push({ t: 'Kept within −15 % … +35 %', v: mu - raw });
-        return { mu: mu, beta: beta, parts: parts };
+        // the same growth split by where it comes from (they add up to mu): the market itself, the beta tilt, the call, the sector, its history, the limits
+        var split = { mkt: mkt, tilt: (beta - 1) * (mkt - rf), call: call, sec: sec, hist: hist != null ? 0.2 * (hist - model) : 0, clamp: mu - raw };
+        return { mu: mu, beta: beta, parts: parts, split: split };
     }
 
     // ─────────────── which sectors are growing ───────────────
@@ -501,10 +503,10 @@
     }
     /**
      * m {bl (blocks), w [], cash, cashRate, amount, monthly, target, months (your horizon), maxMonths, paths, seed, stay (0.75),
-     *    shock {size −0.2, months 3, beta []}, tax {…}, afterTax (bool)} →
+     *    shock {size −0.2, months 3, beta []}, tax {…}, afterTax (bool), hedge (ISHE.simHedge: Nifty puts / a spread / a collar each month)} →
      * {bands {p5,p25,p50,p75,p95} per month, invested [], hit [] (share of runs that reached the goal by month m), pHit (by the
      *  date), pAt (goal held at the date), medHit, holdFor(conf), pLoss, dd {med, p90}, atH {p5,p25,p50,p75,p95 value; profit…},
-     *  cagr {p25, p50, p75}, mean}.
+     *  cagr {p25, p50, p75}, mean, hedge {share of the months hedged, paid, got (₹ a run)} | null}.
      * A run "reaches the goal" in the first month its profit after selling costs (and tax when afterTax) is the target or more.
      */
     function simulate(m) {
@@ -516,14 +518,34 @@
         var vals = new Float64Array(P * (M + 1)), hitAt = new Int32Array(P), dd = new Float64Array(P);
         var shock = m.shock && m.shock.size ? m.shock : null, shk = [];
         if (shock) for (var a = 0; a < n; a++) shk.push(Math.exp(clamp(shock.beta && isNum(shock.beta[a]) ? shock.beta[a] : 1, 0.5, 1.6) * Math.log(1 + shock.size) / Math.max(1, shock.months || 3)));
+        // a Nifty hedge (optional): each month, `ratio` of the value in 1-month Nifty puts `k` below (a spread to `k2`, a collar capping
+        // the gain above `kc`), paying `prem` of the hedged amount; policy 'always', or 'trend' = only while the simulated Nifty is below its
+        // 10-month average or 8 % under its high. The random draws are the same as without it, so the two runs are the same futures.
+        var hg = m.hedge && m.hedge.bR && m.hedge.ratio > 0 ? m.hedge : null, hgOn = 0, hgAll = 0, hgPaid = 0, hgGot = 0;
         for (var p = 0; p < P; p++) {
             var V = m.amount * (1 - cost), inv = m.amount, s = Math.floor(rand() * S), peak = V, mdd = 0;
+            var nI = 1, nPk = 1, ring = [], trendOn = false;
             vals[p * (M + 1)] = V; hitAt[p] = -1;
             for (var t = 1; t <= M; t++) {
                 if (t > 1) s = rand() < stay ? (s + bl.B) % S : Math.floor(rand() * S);   // runs continue around the history (every start equally likely)
                 var r = cashW * cm, base = s * n;
                 if (shock && t <= (shock.months || 3)) { for (var i = 0; i < n; i++) r += w[i] * ((1 + R[base + i]) * shk[i] - 1); }
                 else for (var k = 0; k < n; k++) r += w[k] * R[base + k];
+                if (hg) {
+                    var bm = hg.bR[s] * 1;
+                    if (shock && t <= (shock.months || 3)) bm = (1 + bm) * Math.exp(Math.log(1 + shock.size) / Math.max(1, shock.months || 3)) - 1;
+                    var on = hg.policy !== 'trend' || trendOn;
+                    if (t <= H) hgAll++;
+                    if (on) {
+                        var pay = Math.max(0, -hg.k - bm) - (hg.k2 != null ? Math.max(0, -hg.k2 - bm) : 0) - (hg.kc != null ? Math.max(0, bm - hg.kc) : 0);
+                        r += hg.ratio * (pay - hg.prem);
+                        if (t <= H) { hgOn++; hgPaid += hg.ratio * hg.prem * V; hgGot += hg.ratio * pay * V; }
+                    }
+                    nI *= 1 + bm; if (nI > nPk) nPk = nI;
+                    ring.push(nI); if (ring.length > 10) ring.shift();
+                    var avg = 0; for (var g = 0; g < ring.length; g++) avg += ring[g];
+                    trendOn = ring.length >= 3 && (nI < avg / ring.length || nI / nPk - 1 <= -0.08);
+                }
                 V = V * (1 + r) + monthly * (1 - cost); inv += monthly;
                 vals[p * (M + 1) + t] = V;
                 if (t <= H) { if (V > peak) peak = V; var d = V / peak - 1; if (d < mdd) mdd = d; }
@@ -563,8 +585,39 @@
             dd: { med: quant(dds, 0.5), p10: quant(dds, 0.1) },
             atH: { p5: quant(vH, 0.05), p25: quant(vH, 0.25), p50: quant(vH, 0.5), p75: quant(vH, 0.75), p95: quant(vH, 0.95), invested: invH,
                 profit: { p5: quant(profit, 0.05), p25: quant(profit, 0.25), p30: quant(profit, 0.3), p50: quant(profit, 0.5), p75: quant(profit, 0.75) } },
-            cagr: { p25: cagr(quant(vH, 0.25)), p50: cagr(quant(vH, 0.5)), p75: cagr(quant(vH, 0.75)) }, mean: meanV
+            cagr: { p25: cagr(quant(vH, 0.25)), p50: cagr(quant(vH, 0.5)), p75: cagr(quant(vH, 0.75)) }, mean: meanV,
+            hedge: hg ? { share: hgAll ? hgOn / hgAll : 0, paid: hgPaid / P, got: hgGot / P } : null
         };
+    }
+    /**
+     * Why the plan grows what it grows, a year: the stocks' expected growth split by where it comes from (expReturn's split) and
+     * weighted by their shares, the cash, then what turns the average into the typical future — the swings (a volatile plan's typical
+     * result lies below its average), the costs of buying and selling, and the rest (the order of the months, the top-ups) — up to the
+     * simulated typical growth.
+     * picks [{split}], w [], o {cash, cashRate, vol (a year), typical (the simulated typical growth a year), years, cost} →
+     * {rows [{k, t, v}], mean, drag, costs, other, typical, shares}
+     */
+    function growthBridge(picks, w, o) {
+        o = o || {};
+        var add = { mkt: 0, tilt: 0, call: 0, sec: 0, hist: 0, clamp: 0 }, wS = 0, keys = Object.keys(add);
+        picks.forEach(function (p, i) { var sp = p.split || {}, x = w[i] || 0; wS += x; keys.forEach(function (k) { add[k] += x * (isNum(sp[k]) ? sp[k] : 0); }); });
+        var cr = o.cashRate != null ? o.cashRate : TAX.cashRate, cash = (o.cash || 0) * cr;
+        var mean = add.mkt + add.tilt + add.call + add.sec + add.hist + add.clamp + cash;
+        var vol = o.vol || 0, drag = (1 + mean) * Math.exp(-vol * vol / 2) - 1 - mean;
+        var mktR = wS ? add.mkt / wS : 0;
+        var rows = [{ k: 'mkt', t: 'The market view (' + pct(mktR, 0) + ' a year) on the ' + pct(wS, 0) + ' in shares', v: add.mkt },
+            { k: 'tilt', t: add.tilt >= 0 ? 'Beta: these stocks move more than the market' : 'Beta: these stocks move less than the market', v: add.tilt },
+            { k: 'call', t: 'Their buy / sell calls', v: add.call },
+            { k: 'sec', t: 'Their sectors\' growth scores', v: add.sec }];
+        if (Math.abs(add.hist) > 1e-6) rows.push({ k: 'hist', t: 'Their own last two years (20 % weight)', v: add.hist });
+        if (Math.abs(add.clamp) > 1e-6) rows.push({ k: 'clamp', t: 'Each stock kept within −15 % … +35 %', v: add.clamp });
+        rows.push({ k: 'cash', t: 'Cash at ' + pct(cr, 1) + ' on the ' + pct(o.cash || 0, 0) + ' kept aside', v: cash });
+        var out = { rows: rows, mean: mean, drag: drag, shares: wS };
+        if (isNum(o.typical)) {
+            var costs = o.years ? -2 * (o.cost != null ? o.cost : TAX.cost) / o.years : 0;
+            out.costs = costs; out.typical = o.typical; out.other = o.typical - mean - drag - costs;
+        }
+        return out;
     }
     var VERDICTS = [
         { min: 0.75, k: 'likely', n: 'Likely', tone: 2, t: 'most of the simulated futures reach your goal in time' },
@@ -659,11 +712,25 @@
     function book(trades, t) {
         t = t || TAX;
         var pos = {}, cash = 0, deposits = 0, realized = 0, costs = 0, fy = {}, nBuy = 0, nSell = 0, start = null, lastRebal = null, topups = 0;
+        var hedges = {}, hOrder = [], hedgePL = 0, fyH = {};
         (trades || []).forEach(function (x) {
             if (start == null || x.day < start) start = x.day;
             if (x.side === 'DEPOSIT' || x.side === 'WITHDRAW') {
                 var a = x.side === 'DEPOSIT' ? x.amount : -x.amount;
                 cash += a; deposits += a; if (x.why === 'Top-up') topups++;
+                return;
+            }
+            // a Nifty hedge: its premium (+ paid, − received) leaves the cash when it is opened, what it is worth comes back when it is closed
+            if (x.side === 'HEDGE_OPEN') {
+                var hc = x.cost || 0; cash -= (x.paid || 0) + hc; costs += hc;
+                hedges[x.hid] = { hid: x.hid, open: x, close: null }; hOrder.push(x.hid);
+                return;
+            }
+            if (x.side === 'HEDGE_CLOSE') {
+                var h = hedges[x.hid]; if (!h || h.close) return;
+                var cc = x.cost || 0; cash += (x.value || 0) - cc; costs += cc;
+                var pl = (x.value || 0) - (h.open.paid || 0) - (h.open.cost || 0) - cc;
+                h.close = x; h.pl = pl; hedgePL += pl; fyH[fyOf(x.day)] = (fyH[fyOf(x.day)] || 0) + pl;
                 return;
             }
             if (x.why === 'Rebalance' && (lastRebal == null || x.day > lastRebal)) lastRebal = x.day;
@@ -681,14 +748,18 @@
                 }
             }
         });
-        var tax = 0;
+        var tax = 0, hedgeTax = 0, fo = t.fo != null ? t.fo : TAX.fo;
         Object.keys(fy).forEach(function (y) { var st = fy[y].st, lt = fy[y].lt; if (st < 0) { lt += st; st = 0; } tax += st * t.stcg + Math.max(0, lt - t.exempt) * t.ltcg; });
+        // a hedge's profit is futures & options income: taxed at your slab rate (`fo`), a year's losses only against that year's hedge profits here
+        Object.keys(fyH).forEach(function (y) { hedgeTax += Math.max(0, fyH[y]) * fo; });
         Object.keys(pos).forEach(function (s) { var p = pos[s]; p.avg = p.qty > 0 ? p.cost / p.qty : 0; });
-        return { pos: pos, cash: cash, deposits: deposits, realized: realized, costs: costs, tax: tax, fy: fy, nBuy: nBuy, nSell: nSell, start: start, lastRebal: lastRebal, topups: topups };
+        var hl = hOrder.map(function (id) { return hedges[id]; });
+        return { pos: pos, cash: cash, deposits: deposits, realized: realized, costs: costs, tax: tax + hedgeTax, stockTax: tax, fy: fy, nBuy: nBuy, nSell: nSell, start: start, lastRebal: lastRebal, topups: topups,
+            hedges: hl, openHedges: hl.filter(function (h) { return !h.close; }), hedgePL: hedgePL, hedgeTax: hedgeTax, fyHedge: fyH };
     }
-    /** What the book is worth at `prices` {sym: price} (a stock without a price counts at what it cost). */
-    function bookValue(b, prices) {
-        var v = b.cash;
+    /** What the book is worth at `prices` {sym: price} (a stock without a price counts at what it cost) + `hedges` (what the open hedges are worth now). */
+    function bookValue(b, prices, hedges) {
+        var v = b.cash + (isNum(hedges) ? hedges : 0);
         Object.keys(b.pos).forEach(function (s) { var p = b.pos[s]; if (p.qty > 0) v += p.qty * (isNum(prices[s]) ? prices[s] : p.avg); });
         return v;
     }
@@ -788,11 +859,12 @@
     }
     /**
      * The book's value on every day from its first trade, against the same money put in Nifty on the same days: trades on their day, closes carried
-     * forward. days [], priceAt(sym, i) → close or null, benchAt(i) → Nifty or null → [{i, day, v (null until every stock has a price), nifty, dep}].
+     * forward. days [], priceAt(sym, i) → close or null, benchAt(i) → Nifty or null, hedgeAt(open hedge trade, i) → what an open hedge is worth that day
+     * (else what it cost) → [{i, day, v (null until every stock has a price), nifty, dep}].
      */
-    function replay(trades, days, priceAt, benchAt) {
+    function replay(trades, days, priceAt, benchAt, hedgeAt) {
         var tr = (trades || []).map(function (x, k) { return { x: x, k: k }; }).sort(function (a, b) { return a.x.day - b.x.day || a.k - b.k; }).map(function (y) { return y.x; });
-        var k = 0, qty = {}, cash = 0, dep = 0, units = 0, last = {}, lastB = null, out = [], started = false;
+        var k = 0, qty = {}, cash = 0, dep = 0, units = 0, last = {}, lastB = null, out = [], started = false, openH = {};
         for (var i = 0; i < days.length; i++) {
             var d = days[i], bp = benchAt ? benchAt(i) : null;
             if (bp != null) lastB = bp;
@@ -802,9 +874,12 @@
                 else if (x.side === 'WITHDRAW') { cash -= x.amount; dep -= x.amount; if (lastB) units = Math.max(0, units - x.amount / lastB); }
                 else if (x.side === 'BUY') { cash -= x.qty * x.price + (x.cost || 0); qty[x.sym] = (qty[x.sym] || 0) + x.qty; }
                 else if (x.side === 'SELL') { cash += x.qty * x.price - (x.cost || 0); qty[x.sym] = (qty[x.sym] || 0) - x.qty; }
+                else if (x.side === 'HEDGE_OPEN') { cash -= (x.paid || 0) + (x.cost || 0); openH[x.hid] = x; }
+                else if (x.side === 'HEDGE_CLOSE' && openH[x.hid]) { cash += (x.value || 0) - (x.cost || 0); delete openH[x.hid]; }
             }
             if (!started) continue;
             var v = cash, ok = true;
+            Object.keys(openH).forEach(function (id) { var hv = hedgeAt ? hedgeAt(openH[id], i) : null; v += isNum(hv) ? hv : (openH[id].paid || 0); });
             Object.keys(qty).forEach(function (s) {
                 if (!(qty[s] > 0)) return;
                 var c = priceAt(s, i);
@@ -870,7 +945,7 @@
         parseAmount: parseAmount, parseTarget: parseTarget, group: group, inr: inr, pct: pct, months: months,
         fv: fv, needed: needed, taxOn: taxOn, alignReturns: alignReturns, stats: stats, covariance: covariance, expReturn: expReturn,
         rankSectors: rankSectors, pickStocks: pickStocks, project: project, allocate: allocate, portfolio: portfolio,
-        rng: rng, hash: hash, blocks: blocks, simulate: simulate, verdict: verdict, rollingCagr: rollingCagr, variants: variants,
+        rng: rng, hash: hash, blocks: blocks, simulate: simulate, verdict: verdict, growthBridge: growthBridge, rollingCagr: rollingCagr, variants: variants,
         orders: orders, buySchedule: buySchedule, exitFor: exitFor, bandAt: bandAt, track: track, quant: quant, clamp: clamp,
         adjust: adjust, sectorLocks: sectorLocks, mixNotes: mixNotes, boosters: boosters, swapFor: swapFor, sectorStocks: sectorStocks,
         fyOf: fyOf, book: book, bookValue: bookValue, buyTrades: buyTrades, drift: drift, rebalance: rebalance, replay: replay

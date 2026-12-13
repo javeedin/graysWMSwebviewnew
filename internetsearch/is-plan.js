@@ -40,7 +40,7 @@ var ISPL = (function () {
         return d;
     }
     function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* full */ } }
-    function taxSet() { return { stcg: S.tax.stcg / 100, ltcg: S.tax.ltcg / 100, exempt: +S.tax.exempt || 0, cost: S.tax.cost / 100, cashRate: S.tax.cashRate / 100 }; }
+    function taxSet() { return { stcg: S.tax.stcg / 100, ltcg: S.tax.ltcg / 100, exempt: +S.tax.exempt || 0, cost: S.tax.cost / 100, cashRate: S.tax.cashRate / 100, fo: (window.ISPH ? +ISPH.settings().fo : 30) / 100 }; }
     function each(box, sel, fn) { if (box) Array.prototype.forEach.call(box.querySelectorAll(sel), fn); }
     function json(s, d) { try { return s ? JSON.parse(s) : d; } catch (e) { return d; } }
     function inr(v, full) { return P.inr(v, full); }
@@ -123,7 +123,7 @@ var ISPL = (function () {
         var mkt = P.MARKET[inp.market] || P.MARKET.normal;
         var picks = pk.picks.map(function (p) {
             var e = P.expReturn({ score: p.score, conf: p.conf, secScore: p.secScore, beta: p.beta, cagrHist: p.cagrHist }, { market: mkt.r, rf: S.tax.cashRate / 100 });
-            return Object.assign({}, p, { mu: e.mu, muParts: e.parts, betaUsed: e.beta });
+            return Object.assign({}, p, { mu: e.mu, muParts: e.parts, split: e.split, betaUsed: e.beta });
         });
         var al = P.alignReturns(picks.map(function (p) { return p.c; }), D.cal.bench), cv = P.covariance(al.lr);
         var alloc = P.allocate(picks, cv.cov, { risk: inp.risk, cash: inp.cash, capS: inp.mode === 'one' ? 1 : undefined });
@@ -145,7 +145,7 @@ var ISPL = (function () {
             shock: inp.shock ? { size: -0.2, months: 3, beta: picks.map(function (p) { return p.betaUsed; }) } : null };
         var sim = P.simulate(Object.assign({ w: alloc.w, cash: alloc.cash }, simArgs));
         var res = { inp: inp, need: need, ranked: ranked, pk: pk, picks: picks, alloc: alloc, port: port, sim: sim, rbar: cv.rbar, mkt: mkt, D: D, start: today(), verdict: P.verdict(sim.pHit), at: Date.now(), days: al.L,
-            wBase: wBase, cashBase: cashBase, mix: mix };
+            wBase: wBase, cashBase: cashBase, mix: mix, simArgs: simArgs, al: al };
         if (nLock && !o.light) res.baseSim = P.simulate(Object.assign({ w: wBase, cash: cashBase }, simArgs));
         if (!o.light) {
             res.orders = P.orders(inp.amount, picks, alloc.w);
@@ -333,7 +333,10 @@ var ISPL = (function () {
         var risk = Object.keys(P.RISK).map(function (k) { return '<button data-risk="' + k + '" title="' + esc(P.RISK[k].why) + '">' + P.RISK[k].n + '</button>'; }).join('');
         var mkt = Object.keys(P.MARKET).map(function (k) { return '<button data-mkt="' + k + '" title="Nifty ' + pct(P.MARKET[k].r, 0) + ' a year over your period">' + P.MARKET[k].n + ' ' + Math.round(P.MARKET[k].r * 100) + '%</button>'; }).join('');
         f.innerHTML =
-            '<div class="pl-fh"><b><i class="fas fa-bullseye"></i> Your goal</b></div>' +
+            '<div class="pl-fh"><b><i class="fas fa-layer-group"></i> <span class="pl-step">1</span> Invest in</b></div>' +
+            '<div class="pl-modes pl-mode pl-top">' + MODES.map(function (m) { return '<button data-mode="' + m.k + '" title="' + esc(m.t) + '"><i class="fas ' + m.ic + '"></i><b>' + esc(m.n) + '</b><small>' + esc(m.s) + '</small></button>'; }).join('') + '</div>' +
+            '<div class="pl-pick"></div>' +
+            '<div class="pl-fh pl-fh2"><b><i class="fas fa-bullseye"></i> <span class="pl-step">2</span> Your goal</b></div>' +
             '<label class="pl-l">Invest<input class="pl-in" data-f="amount" placeholder="10 lakh" autocomplete="off"><small class="pl-hint" data-h="amount"></small></label>' +
             '<label class="pl-l">Profit you want<input class="pl-in" data-f="target" placeholder="5 lakh or 50%" autocomplete="off"><small class="pl-hint" data-h="target"></small></label>' +
             '<label class="pl-chk"><input type="checkbox" data-c="afterTax"> the profit is after tax and costs</label>' +
@@ -343,8 +346,6 @@ var ISPL = (function () {
             '<div class="pl-need"></div>' +
             '<div class="pl-l">Risk<div class="seg pl-risk">' + risk + '</div><small class="pl-hint pl-riskwhy"></small></div>' +
             '<div class="pl-l">Market over your period<div class="seg pl-mkt">' + mkt + '</div><small class="pl-hint">Your view of Nifty a year; the stocks\' expected growth starts from it</small></div>' +
-            '<div class="pl-l">Invest in<div class="pl-modes pl-mode">' + MODES.map(function (m) { return '<button data-mode="' + m.k + '" title="' + esc(m.t) + '"><i class="fas ' + m.ic + '"></i><b>' + esc(m.n) + '</b><small>' + esc(m.s) + '</small></button>'; }).join('') + '</div></div>' +
-            '<div class="pl-pick"></div>' +
             '<details class="pl-more"><summary>More choices</summary>' +
             '<label class="pl-l">At most how many stocks<input class="pl-in sm" data-f="maxStocks" type="number" min="1" max="30" placeholder="auto"></label>' +
             '<label class="pl-l">Keep in cash (%)<input class="pl-in sm" data-f="cash" type="number" min="0" max="50" step="1" placeholder="auto"></label>' +
@@ -532,10 +533,11 @@ var ISPL = (function () {
             '<div class="sx-card pl-boost"></div>' +
             '<div class="pl-row2 b"><div class="sx-card pl-what"></div><div class="sx-card pl-why"></div></div>' +
             '<div class="sx-card pl-sell"></div>' +
+            '<div class="sx-card pl-hedge"></div>' +
             '<div class="pl-aibox"></div>' +
             '<details class="sx-card pl-assume"><summary><b>How these numbers are made</b></summary><div class="pl-assumeb"></div></details>';
         out.querySelector('.pl-upd').onclick = function () { run(); };
-        paintHero(); paintFan(); paintHit(); paintAlloc(); paintBoost(); paintWhy(); paintWhatIf(); paintSell(); paintAssume(); paintDirty();
+        paintHero(); paintFan(); paintHit(); paintAlloc(); paintBoost(); paintWhy(); paintWhatIf(); paintSell(); paintHedge(); paintAssume(); paintDirty();
         if (RES.D.key !== (data() || {}).key) paintStale();
     }
     function ringSvg(p, tone, size) {
@@ -576,7 +578,7 @@ var ISPL = (function () {
         var gap = g50 != null && n.rate != null ? g50 - n.rate : null;
         var real = REAL.rc && REAL.years === Math.max(1, Math.round(i.years)) && REAL.rc.n ? Math.round(REAL.rc.share(n.rate) * 100) : null;
         box.innerHTML = '<div class="pl-hgrid">' + ringSvg(s.pHit, v.tone) +
-            '<div class="pl-htxt"><div class="pl-verd v' + v.tone + '">' + esc(v.n) + '</div>' +
+            '<div class="pl-htxt"><div class="pl-verdrow"><div class="pl-verd v' + v.tone + '">' + esc(v.n) + '</div><button class="pl-whyb" title="Why this verdict — the gap, where the growth comes from, and what would make the goal reachable"><i class="fas fa-circle-question"></i> ' + (v.tone > 0 ? 'Why it works' : 'Why?') + '</button></div>' +
             '<div class="pl-head">' + Math.round(s.pHit * 100) + '% chance of ' + esc(goalTxt) + ' by ' + esc(by) + '</div>' +
             '<div class="pl-sub">' + stay + ' ' + esc(v.t.charAt(0).toUpperCase() + v.t.slice(1)) + '.</div>' +
             (s.pAt < s.pHit - 0.05 ? '<div class="pl-sub muted"><i class="fas fa-circle-info"></i> ' + Math.round(s.pHit * 100) + '% touch the goal by then, ' + Math.round(s.pAt * 100) + '% are still above it on the day — selling when it is reached matters.</div>' : '') +
@@ -591,10 +593,13 @@ var ISPL = (function () {
             tile('Chance of a loss on ' + by, Math.round(s.pLoss * 100) + '%', 'worth less than you put in', s.pLoss > 0.25 ? 'bad' : s.pLoss > 0.12 ? 'mid' : 'ok') +
             (RES.taxAt ? tile('Tax + costs at the typical result', inr(RES.taxAt.tax + RES.taxAt.cost), RES.need.n >= 12 ? 'long-term gains tax' : 'short-term gains tax', '') : '') +
             '</div>' +
+            (window.ISPH ? '<div class="pl-hsig">' + ISPH.chip() + '</div>' : '') +
             (real != null ? '<div class="pl-realbar"><i class="fas fa-landmark"></i> Reality check: Nifty grew ' + pct(n.rate, 0) + '+ a year in <b>' + real + '%</b> of all ' + REAL.years + '-year periods since ' + REAL.from + ' (typical ' + pct(REAL.rc.p50, 0) + ', best 1 in 10 ' + pct(REAL.rc.p90, 0) + ').</div>' : '') +
             '<div class="pl-acts"><button class="btn btn-primary pl-paper" title="Buy these shares on paper at the last close and follow them day by day — the plan is locked once you confirm"><i class="fas fa-flask"></i> Paper trade this plan</button>' +
             '<button class="btn pl-save"><i class="fas fa-floppy-disk"></i> Save &amp; track</button>' +
             '<button class="btn pl-ai"><i class="fas fa-wand-magic-sparkles"></i> AI review</button><button class="btn pl-xls"><i class="fas fa-file-excel"></i> Excel</button><button class="btn pl-copy"><i class="fas fa-copy"></i> Copy</button></div>';
+        box.querySelector('.pl-whyb').onclick = whyDialog;
+        var hc = box.querySelector('.ph-chip'); if (hc) hc.onclick = function (e) { e.preventDefault(); var hb = el.querySelector('.pl-hedge'); if (hb) hb.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
         box.querySelector('.pl-save').onclick = savePlanDialog;
         box.querySelector('.pl-paper').onclick = paperFromPlan;
         box.querySelector('.pl-ai').onclick = aiReview;
@@ -603,6 +608,172 @@ var ISPL = (function () {
     }
     function mShort(m) { if (m == null) return '—'; var y = Math.floor(m / 12), r = Math.round(m - y * 12); if (r === 12) { y++; r = 0; } return (y ? y + ' yr' : '') + (y && r ? ' ' : '') + (r || !y ? r + ' mo' : ''); }
     function tile(l, v, s, tone) { return '<div class="pl-tile ' + (tone || '') + '"><span>' + esc(l) + '</span><b>' + esc(v) + '</b><small>' + esc(s) + '</small></div>'; }
+
+    // ─────────────── why: the gap, where the growth comes from, what would make the goal reachable ───────────────
+    function whyFacts() {
+        var s = RES.sim, n = RES.need, i = RES.inp, t = taxSet(), gv = goalValue();
+        var needG = rateTo(gv), g50 = rateTo(s.atH.p50), g25 = rateTo(s.atH.p25), g75 = rateTo(s.atH.p75), g5 = rateTo(s.atH.p5);
+        var br = P.growthBridge(RES.picks, RES.alloc.w, { cash: RES.alloc.cash, cashRate: t.cashRate, vol: RES.port.vol, typical: g50, years: i.years, cost: t.cost });
+        var yr = Math.max(1, Math.round(i.years)), real = REAL.rc && REAL.years === yr && REAL.rc.n ? { share: REAL.rc.share(needG), p50: REAL.rc.p50, p90: REAL.rc.p90, years: yr, from: REAL.from } : null;
+        return { s: s, n: n, i: i, gv: gv, needG: needG, needRaw: n.rate, g50: g50, g25: g25, g75: g75, g5: g5, br: br, real: real, mkt: RES.mkt, cash: RES.alloc.cash, vol: RES.port.vol };
+    }
+    function whyReasons(d) {
+        var R = [], s = d.s, i = d.i, gap = d.g50 != null && d.needG != null ? d.g50 - d.needG : null;
+        function r(tone, ic, t) { R.push({ tone: tone, ic: ic, t: t }); }
+        if (gap != null && gap >= 0) r(2, 'fa-circle-check', 'The goal needs ' + pct(d.needG, 1) + ' a year and this plan typically grows ' + pct(d.g50, 1) + ' — the typical future already gets there; ' + Math.round(s.pHit * 100) + ' % of them do by your date.');
+        else if (gap != null) r(-2, 'fa-arrows-left-right', 'The goal needs ' + pct(d.needG, 1) + ' a year; this plan typically grows ' + pct(d.g50, 1) + ' — ' + pct(-gap, 1) + ' short. ' + (s.pHit < 0.005 ? 'None of the simulated futures grow that fast in time.' : 'Only the luckiest ' + Math.round(s.pHit * 100) + ' % of the futures grow that fast.'));
+        if (d.n.n <= 18) r(-1, 'fa-hourglass-half', 'Only ' + P.months(d.n.n) + ': over a short time luck decides more than growth — half of the futures end between ' + pct(d.g25, 0) + ' and ' + pct(d.g75, 0) + ' a year, and a big profit has to be earned in one go.');
+        if (d.needG != null && d.mkt && d.needG >= d.mkt.r * 2) r(-2, 'fa-chart-line', 'It needs ' + (d.needG / d.mkt.r).toFixed(1) + '× your market view (' + pct(d.mkt.r, 0) + ' a year). Good picks add a few points (calls, sectors, beta: ' + pct(d.br.rows.filter(function (x) { return x.k !== 'mkt' && x.k !== 'cash'; }).reduce(function (a, x) { return a + x.v; }, 0), 1) + ' here) — not several times the market.');
+        if (d.real && d.real.share != null) r(d.real.share < 0.1 ? -2 : d.real.share < 0.3 ? -1 : 1, 'fa-landmark', 'Nifty itself grew ' + pct(d.needG, 0) + '+ a year in ' + Math.round(d.real.share * 100) + ' % of all ' + d.real.years + '-year periods since ' + d.real.from + ' (typical ' + pct(d.real.p50, 0) + ', best 1 in 10 ' + pct(d.real.p90, 0) + ').');
+        if (i.afterTax && d.needRaw != null && d.needG - d.needRaw > 0.002) r(-1, 'fa-receipt', 'After tax and costs: the profit before tax has to be ' + inr(d.gv - d.n.invested) + ', so the growth needed goes from ' + pct(d.needRaw, 1) + ' to ' + pct(d.needG, 1) + ' a year.');
+        if (d.cash >= 0.1) r(-1, 'fa-wallet', pct(d.cash, 0) + ' in cash earns about ' + pct(taxSet().cashRate, 1) + ' — it steadies the plan and slows it by about ' + pct(d.cash * Math.max(0, d.mkt.r - taxSet().cashRate), 1) + ' a year.');
+        if (d.br.drag < -0.02) r(-1, 'fa-wave-square', 'The plan swings ' + pct(d.vol, 0) + ' a year: its typical future grows ' + pct(-d.br.drag, 1) + ' a year less than its average (big falls take bigger rises to win back).');
+        var call = d.br.rows.filter(function (x) { return x.k === 'call'; })[0];
+        if (call && call.v < 0) r(-1, 'fa-thumbs-down', 'On average the stocks\' calls are weak (' + pct(call.v, 1) + ' a year) — the plan holds stocks without strong buy calls.');
+        var noF = RES.picks.filter(function (p) { return !p.hasF; }).length;
+        if (noF * 2 >= RES.picks.length) r(0, 'fa-file-invoice', noF + ' of ' + RES.picks.length + ' calls come from prices only — read their earnings (Where the money goes) for firmer calls.');
+        if (i.market === 'cautious') r(0, 'fa-cloud', 'You chose a cautious market (' + pct(d.mkt.r, 0) + ' a year) — everything starts from that.');
+        if (i.shock) r(-1, 'fa-bolt', 'This is the 20 % fall in the first three months what-if.');
+        return R;
+    }
+    /** The ways to close the gap, worked out with quick simulations of the same futures. */
+    function whyLevers(d) {
+        var s = d.s, i = d.i, L = [], st = RES.start;
+        var m50 = s.holdFor(0.5), m70 = s.holdFor(0.7);
+        L.push({ k: 'time', ic: 'fa-hourglass-end', n: 'Give it more time', p50: m50, p70: m70,
+            t: m50 ? 'Half of the futures reach ' + inr(i.target) + ' by ' + monthDate(st, m50) + ' (' + P.months(m50) + ')' + (m70 ? ', 7 in 10 by ' + monthDate(st, m70) + ' (' + P.months(m70) + ')' : '') + '.' : 'Even in ' + P.months(s.M) + ' fewer than half of the futures get there — change the goal or the money instead.',
+            uses: (function () {
+                var u70 = m70 && m70 > d.n.n ? { l: P.months(Math.ceil(m70 / 6) * 6) + ' · 70 %', f: { years: Math.ceil(m70 / 6) / 2 } } : null;
+                var u50 = m50 && m50 > d.n.n && (!u70 || Math.ceil(m50 / 6) !== Math.ceil(m70 / 6)) ? { l: P.months(Math.ceil(m50 / 6) * 6) + ' · 50 %', f: { years: Math.ceil(m50 / 6) / 2 } } : null;
+                return [u50, u70].filter(Boolean);   // the same half-year for both: one button (70 %)
+            })() });
+        var pr = s.atH.profit, t50 = Math.floor(pr.p50 / 10000) * 10000, t70 = Math.floor(pr.p30 / 10000) * 10000;
+        L.push({ k: 'goal', ic: 'fa-bullseye', n: 'Aim for a smaller profit', t: pr.p50 > 0 ? 'By ' + monthDate(st, d.n.n) + ' half of the futures make ' + inr(pr.p50) + ' or more' + (pr.p30 > 0 ? ', 7 in 10 make ' + inr(pr.p30) : '') + (i.afterTax ? ' (after tax)' : '') + '.' : 'Half of the futures make no profit by then — more time is the lever here.',
+            uses: [t50 > 0 && t50 < i.target ? { l: inr(t50) + ' · 50 %', f: { target: t50 } } : null, t70 > 0 && t70 < i.target ? { l: inr(t70) + ' · 70 %', f: { target: t70 } } : null].filter(Boolean) });
+        if (!i.monthly && pr.p50 > 0) {
+            var a50 = Math.ceil(i.target / (pr.p50 / i.amount) / 10000) * 10000, a70 = pr.p30 > 0 ? Math.ceil(i.target / (pr.p30 / i.amount) / 10000) * 10000 : null;
+            L.push({ k: 'amount', ic: 'fa-coins', n: 'Invest more', t: 'The same ' + inr(i.target) + ' profit is about 50 % likely from ' + inr(a50) + (a70 ? ', about 70 % from ' + inr(a70) : '') + ' (the same plan, more money).',
+                uses: [a50 > i.amount ? { l: inr(a50) + ' · 50 %', f: { amount: a50 } } : null, a70 && a70 > i.amount ? { l: inr(a70) + ' · 70 %', f: { amount: a70 } } : null].filter(Boolean) });
+        }
+        // a monthly top-up that makes it 50 % likely (bisection on the same futures)
+        var sa = RES.simArgs, base = Object.assign({}, sa, { w: RES.alloc.w, cash: RES.alloc.cash, paths: 700 });
+        function chance(mo) { return P.simulate(Object.assign({}, base, { monthly: mo })).pHit; }
+        // at most a fifth of the starting amount a month — beyond that it is a different plan, not a top-up
+        var lo = i.monthly || 0, cap = Math.max(5000, Math.round(i.amount * 0.2 / 1000) * 1000), hi = Math.max(lo, cap), mo = null, pCap = null;
+        if (s.pHit < 0.5) {
+            pCap = chance(hi);
+            if (pCap >= 0.5) { for (var k = 0; k < 14; k++) { var mid = (lo + hi) / 2; if (chance(mid) >= 0.5) hi = mid; else lo = mid; } mo = Math.ceil(hi / 1000) * 1000; }
+        }
+        if (mo) L.push({ k: 'monthly', ic: 'fa-calendar-plus', n: 'Add money every month', t: 'Adding ' + inr(mo) + ' a month makes it about 50 % likely by your date (the profit counts over everything you put in).', uses: [{ l: inr(mo) + ' a month', f: { monthly: mo } }] });
+        else if (pCap != null) L.push({ k: 'monthly', ic: 'fa-calendar-plus', n: 'Add money every month', p: pCap, t: 'Top-ups alone do not get there: even ' + inr(cap) + ' a month makes it ' + Math.round(pCap * 100) + ' % likely by your date — the time is too short for the new money to grow.', uses: [] });
+        // other risk levels and the boosters (quick plans of the same futures)
+        var rl = [];
+        Object.keys(P.RISK).forEach(function (rk) {
+            if (rk === i.risk) return;
+            try { var b = build(Object.assign({}, i, { risk: rk }), { light: true, paths: 800 }); if (b && !b.empty) rl.push({ rk: rk, p: b.sim.pHit, p5: b.sim.atH.p5 }); } catch (e) { /* skip */ }
+        });
+        if (rl.length) {
+            var bestR = rl.slice().sort(function (a, b) { return b.p - a.p; })[0];
+            L.push({ k: 'risk', ic: 'fa-sliders', n: 'Another risk level', p: bestR.p,
+                t: rl.map(function (x) { return P.RISK[x.rk].n + ': ' + Math.round(x.p * 100) + ' % chance, worst 1 in 20 ' + inr(x.p5); }).join(' · ') + ' (now ' + Math.round(s.pHit * 100) + ' %, ' + inr(s.atH.p5) + ').' + (bestR.p > s.pHit + 0.01 ? '' : ' The risk level does not change much here.'),
+                uses: rl.filter(function (x) { return x.p > s.pHit + 0.01; }).map(function (x) { return { l: 'Use ' + P.RISK[x.rk].n, f: { risk: x.rk } }; }) });
+        }
+        if (BP && BP.rows && BP.done) {
+            var best = BP.rows.filter(function (x) { return x.res && x.res.sim; }).sort(function (a, b) { return b.res.sim.pHit - a.res.sim.pHit; })[0];
+            if (best && best.res.sim.pHit > s.pHit + 0.01) L.push({ k: 'boost', ic: 'fa-bolt', n: 'Add high-growth boosters', p: best.res.sim.pHit, t: Math.round(best.share * 100) + ' % in ' + BP.top.map(function (b) { return b.n; }).join(', ') + ' → ' + Math.round(best.res.sim.pHit * 100) + ' % chance, but worst 1 in 20 ' + inr(best.res.sim.atH.p5) + ' (now ' + inr(s.atH.p5) + ').', uses: [{ l: 'Use ' + Math.round(best.share * 100) + ' %', boost: best.share }] });
+        }
+        return L;
+    }
+    function whyScale(d) {
+        var vals = [d.needG, d.g25, d.g75, d.g50, d.real && d.real.p90, d.real && d.real.p50, d.mkt && d.mkt.r].filter(function (v) { return v != null && isFinite(v); });
+        var lo = Math.min(0, Math.min.apply(null, vals)), hi = Math.max.apply(null, vals) * 1.12 + 0.01, W = 640, pl = 10, pr = 10;
+        var x = function (v) { return pl + (W - pl - pr) * (v - lo) / (hi - lo); };
+        var ticks = []; for (var tv = Math.ceil(lo * 10) / 10; tv <= hi; tv += hi - lo > 0.8 ? 0.2 : 0.1) ticks.push(tv);
+        // two labels on one row: when close, the left one ends at its line and the right one starts at its own
+        function pair(a, b, top) {
+            var list = [a, b].filter(function (m) { return m && m.v != null && isFinite(m.v); }).sort(function (p1, p2) { return p1.v - p2.v; }), out = '';
+            list.forEach(function (m, k) {
+                var X0 = x(m.v), close = list.length === 2 && Math.abs(x(list[1].v) - x(list[0].v)) < 170;
+                var anc = close ? (k === 0 ? 'end' : 'start') : X0 > W - 110 ? 'end' : X0 < 110 ? 'start' : 'middle', dx = anc === 'end' ? -4 : anc === 'start' ? 4 : 0;
+                out += '<line x1="' + X0 + '" x2="' + X0 + '" y1="' + (top ? 18 : 30) + '" y2="' + (top ? 60 : 70) + '" stroke="' + m.col + '" stroke-width="2.5"' + (m.dash ? ' stroke-dasharray="3 3"' : '') + '/>' +
+                    '<text x="' + (X0 + dx) + '" y="' + (top ? 13 : 82) + '" text-anchor="' + anc + '" font-size="11.5" font-weight="700" fill="' + m.col + '">' + esc(m.l) + '</text>';
+            });
+            return out;
+        }
+        return '<svg class="pl-wyscale" viewBox="0 0 ' + W + ' 96" role="img" aria-label="What the goal needs against what the plan grows">' +
+            ticks.map(function (tv) { return '<line x1="' + x(tv) + '" x2="' + x(tv) + '" y1="30" y2="58" stroke="#e2e8f0"/><text x="' + x(tv) + '" y="94" font-size="10" text-anchor="middle" fill="#94a3b8">' + Math.round(tv * 100) + '%</text>'; }).join('') +
+            '<rect x="' + x(d.g25) + '" y="30" width="' + Math.max(2, x(d.g75) - x(d.g25)) + '" height="28" rx="5" fill="#dbeafe"/>' +
+            pair({ v: d.g50, col: '#1d4ed8', l: 'Typically ' + pct(d.g50, 1) }, { v: d.needG, col: '#b91c1c', l: 'Needs ' + pct(d.needG, 1) }, true) +
+            (d.real ? pair({ v: d.real.p50, col: '#64748b', l: 'Nifty typical ' + pct(d.real.p50, 0), dash: true }, { v: d.real.p90, col: '#94a3b8', l: 'Nifty best 1 in 10 ' + pct(d.real.p90, 0), dash: true }, false)
+                : pair({ v: d.mkt.r, col: '#64748b', l: 'Market view ' + pct(d.mkt.r, 0), dash: true }, null, false)) + '</svg>' +
+            '<div class="pl-wyleg"><span><i style="background:#dbeafe"></i>half of the plan\'s futures (' + pct(d.g25, 0) + ' – ' + pct(d.g75, 0) + ' a year)</span><span><i style="background:#1d4ed8"></i>the typical future</span><span><i style="background:#b91c1c"></i>what the goal needs</span><span><i style="background:#64748b"></i>Nifty</span></div>';
+    }
+    function whyBridge(d) {
+        var br = d.br, rows = br.rows.slice(), mx = 0.0001;
+        rows.push({ k: 'mean', t: 'Expected growth (the average future)', v: br.mean, sum: true });
+        rows.push({ k: 'drag', t: 'Swings: the typical future grows less than the average', v: br.drag });
+        if (br.costs != null) rows.push({ k: 'costs', t: 'Costs of buying and selling', v: br.costs });
+        if (br.other != null && Math.abs(br.other) > 0.0005) rows.push({ k: 'other', t: 'The rest (the order of the months' + (d.i.monthly ? ', the top-ups' : '') + ')', v: br.other });
+        if (br.typical != null) rows.push({ k: 'typ', t: 'This plan typically grows', v: br.typical, sum: true });
+        rows.forEach(function (r) { mx = Math.max(mx, Math.abs(r.v)); });
+        return '<table class="pl-wybr">' + rows.map(function (r) {
+            var w = Math.abs(r.v) / mx * 100;
+            return '<tr class="' + (r.sum ? 'sum' : '') + '"><td>' + esc(r.t) + '</td><td class="r ' + (r.sum ? '' : r.v >= 0 ? 'up' : 'down') + '">' + (r.sum ? '' : r.v >= 0 ? '+' : '') + pct(r.v, 1) + '</td><td class="bar"><i class="' + (r.sum ? 'sum' : r.v >= 0 ? 'up' : 'down') + '" style="width:' + w.toFixed(1) + '%"></i></td></tr>';
+        }).join('') + '<tr class="need"><td>What the goal needs</td><td class="r"><b>' + pct(d.needG, 1) + '</b></td><td class="bar"><i class="need" style="width:' + Math.min(100, Math.abs(d.needG) / mx * 100).toFixed(1) + '%"></i></td></tr></table>';
+    }
+    function whyLadder(d) {
+        var s = d.s, pts = [6, 12, 18, 24, 36, 48, 60, 84, 120].filter(function (m) { return m <= s.M; });
+        if (pts.indexOf(d.n.n) < 0 && d.n.n <= s.M) { pts.push(d.n.n); pts.sort(function (a, b) { return a - b; }); }
+        return '<div class="pl-wylad">' + pts.map(function (m) {
+            var p = s.hit[m] || 0, me = m === d.n.n;
+            return '<div class="' + (me ? 'me' : '') + '"><span>' + esc(monthDate(RES.start, m)) + '</span><i><b style="height:' + Math.max(2, p * 100).toFixed(0) + '%" class="' + (p >= 0.75 ? 'g2' : p >= 0.5 ? 'g1' : p >= 0.25 ? 'g0' : 'gn') + '"></b></i><em>' + Math.round(p * 100) + '%</em><small>' + esc(mShort(m)) + (me ? ' · your date' : '') + '</small></div>';
+        }).join('') + '</div>';
+    }
+    function whyDialog() {
+        if (!RES || RES.empty) return;
+        var d = whyFacts(), s = d.s, v = RES.verdict, R = whyReasons(d);
+        var m = C.modal({
+            title: 'Why "' + v.n + '"?', wide: true,
+            html: '<div class="pl-wy"><div class="pl-wyh">' + ringSvg(s.pHit, v.tone, 84) + '<div><div class="pl-verd v' + v.tone + '">' + esc(v.n) + '</div><b>' + Math.round(s.pHit * 100) + '% chance of ' + esc(inr(d.i.target)) + ' profit' + (d.i.afterTax ? ' after tax' : '') + ' by ' + esc(monthDate(RES.start, d.n.n)) + '</b>' +
+                '<div class="muted">' + esc(inr(d.n.invested)) + ' has to become ' + esc(inr(d.gv)) + ' in ' + esc(P.months(d.n.n)) + ' — ' + pct(d.needG, 1) + ' a year. This plan typically grows ' + pct(d.g50, 1) + '.</div></div></div>' +
+                '<h4>The gap</h4>' + whyScale(d) +
+                '<div class="pl-wy2"><div><h4>Where the plan\'s growth comes from <small class="muted">a year</small></h4>' + whyBridge(d) + '</div>' +
+                '<div><h4>Why</h4><ul class="pl-wyrs">' + R.map(function (r) { return '<li class="t' + r.tone + '"><i class="fas ' + r.ic + '"></i><span>' + esc(r.t) + '</span></li>'; }).join('') + '</ul></div></div>' +
+                '<h4>The chance by date <small class="muted">same goal, same plan — when it gets more likely</small></h4>' + whyLadder(d) +
+                '<h4>What would make it reachable</h4><div class="pl-wylev"><div class="pl-wait"><i class="fas fa-circle-notch fa-spin"></i> Working out the levers on the same futures…</div></div>' +
+                '<p class="muted pl-wyfoot">The same simulated futures as the plan; the levers change one thing at a time. Information, not investment advice.</p></div>',
+            buttons: [{ label: 'Close' }]
+        });
+        setTimeout(function () {
+            var box = m.el.querySelector('.pl-wylev'); if (!box) return;
+            var L = [];
+            try { L = whyLevers(d); } catch (e) { box.innerHTML = '<p class="pl-bad">' + esc(e.message) + '</p>'; return; }
+            box.innerHTML = L.map(function (l, ix) {
+                return '<div class="pl-wylv"><div class="pl-wylvh"><i class="fas ' + l.ic + '"></i><b>' + esc(l.n) + '</b>' + (l.p != null ? '<span class="sp"></span><span class="pl-wyp ' + (l.p >= 0.5 ? 'ok' : 'mid') + '">' + Math.round(l.p * 100) + '%</span>' : '') + '</div>' +
+                    '<p>' + esc(l.t) + '</p><div class="pl-wyuse">' + (l.uses || []).map(function (u, j) { return '<button class="btn sm' + (j === 0 ? ' btn-primary' : '') + '" data-lv="' + ix + '" data-u="' + j + '">' + esc(u.l) + '</button>'; }).join('') + '</div></div>';
+            }).join('') || '<p class="muted">Nothing to change — the goal is already within reach.</p>';
+            each(box, '[data-lv]', function (b) {
+                b.onclick = function () {
+                    var u = L[+b.getAttribute('data-lv')].uses[+b.getAttribute('data-u')];
+                    m.close(); applyLever(u);
+                };
+            });
+        }, 40);
+    }
+    function applyLever(u) {
+        if (u.boost) {
+            var top = topBoosters(RES.boost, 3), inp = boostInp(RES.inp, top, u.boost);
+            S.add = inp.add; S.boost = inp.boost; S.locks = inp.locks;
+        }
+        var f = u.f || {};
+        if (f.years != null) S.years = f.years;
+        if (f.target != null) S.target = P.inr(f.target, true).replace('₹', '');
+        if (f.amount != null) S.amount = P.inr(f.amount, true).replace('₹', '');
+        if (f.monthly != null) S.monthly = P.inr(f.monthly, true).replace('₹', '');
+        if (f.risk) S.risk = f.risk;
+        save(); syncForm(); run();
+        C.toast('Planned again with the change');
+    }
 
     // ─────────────── charts ───────────────
     /** The fan: 5–95 % and 25–75 % of the futures, the typical path, what you put in, the goal; `actual` [{m, v}] for a saved plan. */
@@ -731,6 +902,22 @@ var ISPL = (function () {
     }
     function refocus(sel) { var x = sel && el.querySelector(sel); if (x) { x.focus(); if (x.select) x.select(); } }
     function wInput(cls, attr, v, title) { return '<input class="pl-in xs ' + cls + '" ' + attr + ' type="number" min="0" max="100" step="0.5" value="' + (v * 100).toFixed(1) + '" title="' + esc(title) + '">'; }
+    /** Is every rupee placed? stocks + cash = 100 %. */
+    function allocSum(w, cashW) { var t = cashW; w.forEach(function (x) { t += x; }); return t; }
+    function allocChip(w, cashW) {
+        var t = allocSum(w, cashW), ok = Math.abs(t - 1) < 0.0005;
+        return '<span class="pl-a100 ' + (ok ? 'ok' : 'bad') + '" title="Stocks ' + pct(t - cashW, 1) + ' + cash ' + pct(cashW, 1) + '"><i class="fas ' + (ok ? 'fa-circle-check' : 'fa-triangle-exclamation') + '"></i> ' + pct(t, 1) + ' allocated</span>';
+    }
+    function totalRow(w, cashW, ord, i) {
+        var t = allocSum(w, cashW), ok = Math.abs(t - 1) < 0.0005, st = t - cashW, inv = ord.invested / i.amount, left = ord.cash / i.amount;
+        return '<tr class="pl-total"><td colspan="3"><b>Total</b> <span class="muted">stocks ' + pct(st, 1) + ' + cash ' + pct(cashW, 1) + '</span></td>' +
+            '<td class="r"><span class="pl-a100 ' + (ok ? 'ok' : 'bad') + '"><i class="fas ' + (ok ? 'fa-circle-check' : 'fa-triangle-exclamation') + '"></i> ' + pct(t, 1) + '</span></td>' +
+            '<td class="r"><b>' + esc(inr(i.amount, true)) + '</b></td>' +
+            '<td colspan="6"><div class="pl-tmeter" role="img" aria-label="Stocks and cash"><i style="width:' + (inv * 100).toFixed(2) + '%" class="st"></i><i style="width:' + (Math.max(0, left - cashW) * 100).toFixed(2) + '%" class="lo"></i><i style="width:' + (cashW * 100).toFixed(2) + '%" class="ca"></i></div>' +
+            '<small class="muted">In whole shares at today\'s prices: <b>' + esc(inr(ord.invested)) + '</b> in shares (' + pct(inv, 1) + ') + <b>' + esc(inr(ord.cash)) + '</b> in cash (' + pct(left, 1) + ')' +
+            (left - cashW > 0.0005 ? ' — ' + pct(left - cashW, 1) + ' of it is what whole shares leave over' : '') +
+            (i.monthly ? ' · each month put ' + esc(inr(i.monthly)) + ' in the same shares' : '') + (ok ? '' : ' · <b class="pl-bad">' + pct(1 - t, 1) + ' is not placed</b>') + '</small></td></tr>';
+    }
     function paintAlloc() {
         var box = el.querySelector('.pl-alloc');
         if (!box) return;
@@ -748,7 +935,7 @@ var ISPL = (function () {
         }
         var warn = (RES.mix ? RES.mix.notes.concat(RES.mix.warn || []) : []);
         box.innerHTML = '<div class="sx-h"><b>Where the money goes</b><span class="muted">' + RES.picks.length + ' stocks in ' + segs.length + ' sector' + (segs.length === 1 ? '' : 's') + ' · ' + esc((P.RISK[i.risk] || P.RISK.balanced).n) + ' risk</span>' +
-            (nL ? '<span class="pl-yours"><i class="fas fa-lock"></i> your mix · ' + nL + ' share' + (nL === 1 ? '' : 's') + ' set by you</span>' : '<span class="pl-edithint"><i class="fas fa-pen"></i> type a share to change it — the rest follows</span>') + '<span class="sp"></span>' +
+            (nL ? '<span class="pl-yours"><i class="fas fa-lock"></i> your mix · ' + nL + ' share' + (nL === 1 ? '' : 's') + ' set by you</span>' : '<span class="pl-edithint"><i class="fas fa-pen"></i> type a share to change it — the rest follows</span>') + allocChip(w, cashW) + '<span class="sp"></span>' +
             (nL ? '<button class="btn sm pl-resetmix" title="Forget the shares you set"><i class="fas fa-rotate-left"></i> The planner\'s mix</button>' : '') +
             (noF.length ? '<button class="btn sm pl-readf" title="Read their results (Screener.in) so the calls use earnings too"><i class="fas fa-file-invoice"></i> Read earnings of ' + noF.length + '</button>' : '') + '</div>' + cmp +
             '<div class="pl-bar" role="img" aria-label="Share of the money per sector">' + segs.map(function (k) { var s = secInfo(k); return '<i style="width:' + (by[k] * 100).toFixed(2) + '%;background:' + cols[k] + '" title="' + esc((s ? s.n : k) + ' ' + pct(by[k], 0)) + '"></i>'; }).join('') +
@@ -768,8 +955,11 @@ var ISPL = (function () {
                     '<td class="r pl-st2">' + X.num(ex.stop) + ' <small class="muted">' + pct(ex.stop / p.price - 1, 0) + '</small><br><span class="muted">' + (ex.target ? '→ ' + X.num(ex.target) + ' <small>+' + pct(ex.target / p.price - 1, 0) + '</small>' : 'no target') + '</span></td>' +
                     '<td class="r" title="' + esc(p.muParts.map(function (x) { return x.t + ': ' + pct(x.v, 1); }).join('\n')) + '">' + pct(p.mu, 1) + '</td><td class="r">' + pct(p.vol, 0) + (p.beta != null ? ' <small class="muted">β' + p.beta.toFixed(2) + '</small>' : '') + '</td>' +
                     '<td><a href="#" class="pl-x" title="' + (p.added ? 'Take it out again' : 'Leave it out and plan again') + '">✕</a></td></tr>';
-            }).join('') + '</tbody><tfoot><tr><td colspan="3"><b>Total</b></td><td class="r"><b>' + pct(1 - cashW, 1) + '</b></td><td class="r"><b>' + esc(inr(ord.invested)) + '</b></td><td colspan="6" class="muted">in shares at today\'s prices · ' + esc(inr(ord.cash)) + ' stays in cash' +
-            (i.monthly ? ' · each month put ' + esc(inr(i.monthly)) + ' in the same shares' : '') + '</td></tr></tfoot></table></div>' +
+            }).join('') +
+            '<tr class="pl-cashrow"><td><span class="pl-dot" style="background:' + CASH + '"></span><b>Cash</b> <span class="muted">kept aside</span></td><td class="muted">—</td><td class="muted"><small>earns ~' + pct(S.tax.cashRate / 100, 1) + ' a year</small></td>' +
+            '<td class="r pl-wc"><span class="pl-wedit">' + wInput('pl-wcash', 'data-cashrow="1"', cashW, 'Keep this much in cash (0–50 %) — the stocks share the rest') + '<b>%</b><span class="pl-lk off"><i class="fas fa-wallet"></i></span></span></td>' +
+            '<td class="r">' + esc(inr(i.amount * cashW, true)) + '</td><td class="r muted">—</td><td class="pl-how">For the top-ups, the next buys on pullbacks and a hedge when the market turns</td><td colspan="4"></td></tr>' +
+            '</tbody><tfoot>' + totalRow(w, cashW, ord, i) + '</tfoot></table></div>' +
             (warn.length ? '<ul class="pl-notes pl-warn">' + warn.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>' : '') +
             (RES.alloc.notes.length || RES.pk.notes.length ? '<ul class="pl-notes">' + RES.pk.notes.concat(RES.alloc.notes).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>' : '');
         each(box, '.pl-stk', function (a) { a.onclick = function (e) { e.preventDefault(); var tr = a.closest('tr'); ISXR.openStock(tr.getAttribute('data-sym'), tr.getAttribute('data-k')); }; });
@@ -792,9 +982,10 @@ var ISPL = (function () {
                 save(); run(true);
             };
         });
-        var wc = box.querySelector('.pl-wcash');
-        wc.onkeydown = function (e) { if (e.key === 'Enter') wc.blur(); };
-        wc.onchange = function () { var v = +wc.value; if (!(v >= 0 && v <= 50)) { C.toast('Cash: between 0 and 50 %', 'err'); wc.value = (cashW * 100).toFixed(1); return; } S.cash = String(v); save(); syncForm(); run(true); };
+        each(box, '.pl-wcash', function (wc) {
+            wc.onkeydown = function (e) { if (e.key === 'Enter') wc.blur(); };
+            wc.onchange = function () { var v = +wc.value; if (!(v >= 0 && v <= 50)) { C.toast('Cash: between 0 and 50 %', 'err'); wc.value = (cashW * 100).toFixed(1); return; } S.cash = String(v); save(); syncForm(); run(true); };
+        });
         var rm = box.querySelector('.pl-resetmix'); if (rm) rm.onclick = function () { S.locks = {}; save(); run(); };
         var rf = box.querySelector('.pl-readf');
         if (rf) rf.onclick = function () {
@@ -932,6 +1123,12 @@ var ISPL = (function () {
                     '<td class="r">' + (ex.target ? X.num(ex.target) + ' <small class="muted">' + pct(ex.target / p.price - 1, 0) + '</small>' : '—') + '</td><td class="r">' + (ex.goalPrice ? X.num(ex.goalPrice) + ' <small class="muted">' + pct(ex.goalPrice / p.price - 1, 0) + '</small>' : '—') + '</td></tr>';
             }).join('') + '</tbody></table></div>';
     }
+    function paintHedge() {
+        var box = el && el.querySelector('.pl-hedge');
+        if (!box || !RES || RES.empty) return;
+        if (!window.ISPH || !window.ISHE) { box.hidden = true; return; }
+        try { ISPH.paintCard(box, RES, { conf: +S.conf || 0.6 }); } catch (e) { box.innerHTML = '<p class="pl-bad">' + esc(e.message) + '</p>'; }
+    }
     function paintAssume() {
         var box = el.querySelector('.pl-assumeb');
         if (!box) return;
@@ -946,6 +1143,12 @@ var ISPL = (function () {
     }
 
     // ─────────────── text, Excel, AI ───────────────
+    function hedgeLine() {
+        if (!window.ISPH || !window.ISHE) return '';
+        var m = ISPH.market(); if (!m) return '';
+        var g = ISHE.signal({ state: m.state, breadth: m.breadth });
+        return '\n\nHedge signal: ' + g.level.n + ' (' + g.score + '/100) — ' + g.level.t + ' Insurance ' + g.price.n + '; reasons: ' + g.reasons.filter(function (r) { return r.pts > 0; }).map(function (r) { return r.t; }).join('; ') + '.';
+    }
     function planText() {
         if (!RES || RES.empty) return '';
         var i = RES.inp, s = RES.sim, hf = holdFor();
@@ -955,7 +1158,7 @@ var ISPL = (function () {
             '- Typical growth ' + pct(rateTo(s.atH.p50), 1) + ' a year; typical value on the date ' + inr(s.atH.p50) + '; worst 1 in 20 ' + inr(s.atH.p5) + '; typical fall on the way ' + pct(s.dd.med, 0) + '\n\n' +
             '| Stock | Sector | Call | Share | Amount | Buy | Stop | Target |\n|---|---|---|---|---|---|---|---|\n' +
             RES.picks.map(function (p, k) { var o = RES.orders.rows.filter(function (r) { return r.sym === p.sym; })[0], ex = RES.exits[k]; return '| ' + p.n + ' (' + code(p.sym) + ') | ' + p.sn + ' | ' + p.call.n + ' ' + p.score + ' | ' + pct(RES.alloc.w[k], 1) + ' | ' + inr(i.amount * RES.alloc.w[k]) + ' | ' + (o ? o.qty + ' × ' + X.num(o.price) : '') + ' | ' + X.num(ex.stop) + ' | ' + (ex.target ? X.num(ex.target) : '—') + ' |'; }).join('\n') +
-            '\n\nCash: ' + inr(RES.orders.cash) + '. Information, not investment advice.';
+            '\n\nCash: ' + inr(RES.orders.cash) + '.' + hedgeLine() + ' Information, not investment advice.';
     }
     function exportExcel() {
         if (!RES || RES.empty) return;
@@ -1079,7 +1282,7 @@ var ISPL = (function () {
     function replayOf(p) {
         var D = data(); if (!D || !D.ready || !p.trades) return [];
         var days = D.cal.days;
-        return P.replay(p.trades, days, function (sym, i) { var o = pxIndex(sym); return o && o[days[i]] != null ? o[days[i]] : null; }, function (i) { return D.cal.bench[i]; });
+        return P.replay(p.trades, days, function (sym, i) { var o = pxIndex(sym); return o && o[days[i]] != null ? o[days[i]] : null; }, function (i) { return D.cal.bench[i]; }, window.ISPH ? ISPH.valueAt : null);
     }
     function metaOf(p, sym) {
         var h = (p.holdings || []).filter(function (x) { return x.sym === sym; })[0], c = candOf(sym), m = (p.meta || {})[sym];
@@ -1117,6 +1320,8 @@ var ISPL = (function () {
         var t = P.track(Object.assign({}, p, { holdings: holdings, cash: b.cash, deposits: b.deposits, realizedBook: b.realized, drift: pl.status === 'ACTIVE' ? dr.max : null,
             lastRebal: pl.status === 'ACTIVE' ? (b.lastRebal != null ? b.lastRebal : b.start) : null, topups: pl.status === 'ACTIVE' ? b.topups : null }), now, high, today(), extra);
         t.book = b; t.drift = dr; t.px = px; t.target = tg;
+        if (window.ISPH && b.openHedges && b.openHedges.length) { var hv = ISPH.openValue(b); t.hedgeValue = hv; t.value += hv; t.gain += hv; }
+        if (window.ISPH && pl.status === 'ACTIVE') t.signals = t.signals.concat(ISPH.trackerSignals(pl, t));
         var rp = replayOf(p), last = rp.length ? rp[rp.length - 1] : null;
         t.nifty = last && last.nifty != null ? last.nifty : null;
         if (pl.status === 'CLOSED') t.signals = [];
@@ -1330,6 +1535,7 @@ var ISPL = (function () {
                         if (!(pr > 0)) { C.toast('No price for ' + m.n, 'err'); return false; }
                         tr.push({ day: today(), side: 'SELL', sym: s, n: m.n, k: m.k, qty: b.pos[s].qty, price: pr, cost: Math.round(b.pos[s].qty * pr * S.tax.cost) / 100, why: 'Close' });
                     }
+                    if (window.ISPH) tr = ISPH.closeAll(b).concat(tr);
                     var after = P.book(p.trades.concat(tr), taxSet()), rp = replayOf(p), last = rp.length ? rp[rp.length - 1] : null;
                     pl.status = 'CLOSED';
                     p.closed = { day: today(), at: Date.now(), value: after.cash, gain: after.cash - after.deposits, tax: after.tax, nifty: last ? last.nifty : null };
@@ -1385,13 +1591,15 @@ var ISPL = (function () {
             };
         });
     }
-    var SIG_IC = { goal: 'fa-flag-checkered', stop: 'fa-hand', trail: 'fa-arrow-trend-down', target: 'fa-bullseye', call: 'fa-thumbs-down', sector: 'fa-layer-group', time: 'fa-hourglass-end', rebalance: 'fa-scale-balanced', topup: 'fa-piggy-bank' };
+    var SIG_IC = { goal: 'fa-flag-checkered', stop: 'fa-hand', trail: 'fa-arrow-trend-down', target: 'fa-bullseye', call: 'fa-thumbs-down', sector: 'fa-layer-group', time: 'fa-hourglass-end', rebalance: 'fa-scale-balanced', topup: 'fa-piggy-bank', hedge: 'fa-shield-halved', hedgeexit: 'fa-shield' };
     function sigAction(pl, s) {
         if (pl.status !== 'ACTIVE' || !pl.p.trades) return '';
         if (s.sym && (s.k === 'stop' || s.k === 'trail' || s.k === 'target' || s.k === 'call')) return '<button class="btn sm" data-ssell="' + esc(s.sym) + '" data-why="' + esc({ stop: 'Stop', trail: 'Trailing stop', target: 'Target', call: 'Call turned' }[s.k]) + '">' + (s.k === 'target' ? 'Sell some' : 'Sell') + '</button>';
         if (s.k === 'rebalance') return '<button class="btn sm" data-sact="rebal">Rebalance</button>';
         if (s.k === 'topup') return '<button class="btn sm" data-sact="topup">Add money</button>';
         if (s.k === 'goal') return '<button class="btn sm" data-sact="close">Sell all &amp; close</button>';
+        if (s.k === 'hedge') return '<button class="btn sm" data-sact="hedge">Hedge</button>';
+        if (s.k === 'hedgeexit') return '<button class="btn sm" data-hclose2="' + esc(s.hid) + '">Close the hedge</button>';
         return '';
     }
     function paintTracker(box) {
@@ -1440,13 +1648,19 @@ var ISPL = (function () {
                 : '<div class="pl-lockbar open"><i class="fas fa-lock-open"></i><span>Not bought yet — this shows what the plan would be worth had you bought it on ' + esc(dayDate(p.start)) + '. <b>Paper buy now</b> tests it with paper money from today; <b>I bought them</b> records your real buy. Either one locks the plan.</span></div>') +
             '<div class="pl-tiles">' + tiles + '</div>' +
             '<div class="pl-sigbox">' + (t.signals.length ? t.signals.map(function (s) { return '<div class="pl-sig t' + s.tone + '"><i class="fas ' + (SIG_IC[s.k] || 'fa-bell') + '"></i><span>' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>' + sigAction(pl, s) + '</div>'; }).join('') : '<div class="muted"><i class="fas fa-circle-check"></i> ' + (pl.status === 'CLOSED' ? 'Closed.' : 'No sell signals today.') + '</div>') + '</div>' +
+            (bought && window.ISPH ? '<div class="pl-thedge"></div>' : '') +
             '<div class="pl-fanbox pl-tfan"></div><div class="pl-leg">' + legendHtml(true, pa.bench.length > 1) + '</div>' +
             '<div class="sx-h pl-sub2"><b>' + (bought ? 'Holdings' : 'The planned shares') + '</b></div>' +
             '<div class="sx-scroll"><table class="sx-rt pl-htbl"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">' + (bought ? 'Avg cost' : 'Planned at') + '</th><th class="r">Now</th><th class="r">Value</th><th class="r">' + (bought ? 'Share now / plan' : 'Share') + '</th><th class="r">Profit</th><th class="r">Stop</th><th class="r">Target</th><th>Call now</th><th></th></tr></thead><tbody>' + hrows + '</tbody>' +
             '<tfoot><tr><td colspan="4"><b>Cash</b></td><td class="r">' + esc(inr(bought ? t.book.cash : p.cash || 0)) + '</td><td colspan="6"></td></tr></tfoot></table></div>' +
             (bought ? '<details class="pl-trades" open><summary><b>Trades</b> <span class="muted">' + p.trades.length + ' · costs ' + esc(inr(t.book.costs, true)) + ' · booked ' + esc(inr(t.book.realized)) + '</span></summary><div class="sx-scroll"><table class="sx-rt pl-ttbl"><thead><tr><th>Date</th><th>Action</th><th>Stock</th><th class="r">Shares</th><th class="r">Price</th><th class="r">Value</th><th class="r">Costs</th><th>Why</th></tr></thead><tbody>' +
                 trades.slice(0, 60).map(function (x) {
-                    var dep = x.side === 'DEPOSIT' || x.side === 'WITHDRAW';
+                    var dep = x.side === 'DEPOSIT' || x.side === 'WITHDRAW', hg = x.side === 'HEDGE_OPEN' || x.side === 'HEDGE_CLOSE';
+                    if (hg) {
+                        var ho = x.side === 'HEDGE_OPEN' ? x : (p.trades.filter(function (y) { return y.side === 'HEDGE_OPEN' && y.hid === x.hid; })[0] || {});
+                        return '<tr><td>' + esc(dayDate(x.day)) + '</td><td><span class="pl-side hedge">' + (x.side === 'HEDGE_OPEN' ? 'Hedge' : 'Hedge closed') + '</span></td><td>' + esc(ho.n || 'Nifty hedge') + '</td>' +
+                            '<td class="r">' + (ho.units || '') + '</td><td class="r muted">Nifty ' + (ho.spot ? X.num(ho.spot) : '') + '</td><td class="r">' + esc(inr(x.side === 'HEDGE_OPEN' ? -(x.paid || 0) : x.value || 0, true)) + '</td><td class="r">' + esc(inr(x.cost || 0, true)) + '</td><td class="muted">' + esc(x.why || '') + '</td></tr>';
+                    }
                     return '<tr><td>' + esc(dayDate(x.day)) + '</td><td><span class="pl-side ' + x.side.toLowerCase() + '">' + esc({ DEPOSIT: 'Money in', WITHDRAW: 'Money out', BUY: 'Buy', SELL: 'Sell' }[x.side]) + '</span></td><td>' + (dep ? '' : esc(x.n || code(x.sym))) + '</td>' +
                         '<td class="r">' + (dep ? '' : x.qty) + '</td><td class="r">' + (dep ? '' : X.num(x.price)) + '</td><td class="r">' + esc(inr(dep ? x.amount : x.qty * x.price, true)) + '</td><td class="r">' + (dep ? '' : esc(inr(x.cost || 0, true))) + '</td><td class="muted">' + esc(x.why || '') + '</td></tr>';
                 }).join('') + '</tbody></table></div>' + (trades.length > 60 ? '<small class="muted">' + (trades.length - 60) + ' older trades not shown</small>' : '') + '</details>' : '') +
@@ -1462,7 +1676,21 @@ var ISPL = (function () {
         on('.pl-cl', function () { closeDialog(pl); });
         each(box, '[data-sell]', function (a) { a.onclick = function (e) { e.preventDefault(); sellDialog(pl, a.getAttribute('data-sell')); }; });
         each(box, '[data-ssell]', function (b) { b.onclick = function () { sellDialog(pl, b.getAttribute('data-ssell'), b.getAttribute('data-why')); }; });
-        each(box, '[data-sact]', function (b) { b.onclick = function () { ({ rebal: rebalanceDialog, topup: topupDialog, close: closeDialog })[b.getAttribute('data-sact')](pl); }; });
+        var hapi = hedgeApi();
+        each(box, '[data-sact]', function (b) { b.onclick = function () { var k = b.getAttribute('data-sact'); if (k === 'hedge') { ISPH.openDialog(pl, trackOf(pl), hapi); return; } ({ rebal: rebalanceDialog, topup: topupDialog, close: closeDialog })[k](pl); }; });
+        if (window.ISPH && bought) {
+            try { ISPH.trackerPanel(box.querySelector('.pl-thedge'), pl, t, hapi); } catch (e) { /* the hedge panel is optional */ }
+            each(box, '[data-hclose2]', function (b) { b.onclick = function () { var x = box.querySelector('[data-hclose="' + b.getAttribute('data-hclose2') + '"]'); if (x) x.click(); }; });
+        }
+    }
+    /** What the hedge panel needs from the planner. */
+    function hedgeApi() {
+        return { addTrades: addTrades, book: bookOf, track: trackOf, fo: taxSet().fo,
+            beta: function (p) {
+                var b = bookOf(p), px = nowPrices(p, b), w = [], be = [];
+                Object.keys(b.pos).forEach(function (s) { var q = b.pos[s]; if (q.qty > 0) { var c = candOf(s); w.push(q.qty * (px[s] != null ? px[s] : q.avg)); be.push(c && c.beta != null ? c.beta : 1); } });
+                return ISHE.portBeta(w, be);
+            } };
     }
 
     return {

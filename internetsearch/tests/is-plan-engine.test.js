@@ -271,5 +271,30 @@ check('track (book): invested = the money actually put in, booked gains counted,
 const tkR = P.track({ amount: 1e6, target: 3e5, start: D0, bands: sim.bands, cash: 0, lastRebal: D0, holdings: [] }, {}, {}, D0 + 95, {});
 check('track (book): three months since the mix was set → check it', tkR.signals.some((s) => s.k === 'rebalance' && /Three months/.test(s.t)), tkR.signals);
 
+// ── why: where the growth comes from ──
+const eA = P.expReturn({ score: 70, conf: 'medium', secScore: 60, beta: 1.3, cagrHist: 0.4 }, { market: 0.12, rf: 0.065 }), eB = P.expReturn({ score: 40, conf: 'low', secScore: 45, beta: 0.8 }, { market: 0.12, rf: 0.065 });
+check('expReturn: the split adds up to the expected growth (with and without its own history)',
+    near(Object.keys(eA.split).reduce((a, k) => a + eA.split[k], 0), eA.mu, 1e-12) && near(Object.keys(eB.split).reduce((a, k) => a + eB.split[k], 0), eB.mu, 1e-12) && eA.split.tilt > 0 && eB.split.tilt < 0, [eA.split, eB.split]);
+const gbr = P.growthBridge([{ split: eA.split }, { split: eB.split }], [0.6, 0.35], { cash: 0.05, cashRate: 0.065, vol: 0.25, typical: 0.13, years: 2 });
+check('growthBridge: the rows add up to the plan\'s average growth; swings, costs and the rest lead to the typical growth',
+    near(gbr.rows.reduce((a, r) => a + r.v, 0), gbr.mean, 1e-12) && near(gbr.mean, 0.6 * eA.mu + 0.35 * eB.mu + 0.05 * 0.065, 1e-12) && gbr.drag < 0 && gbr.costs < 0 &&
+    near(gbr.mean + gbr.drag + gbr.costs + gbr.other, 0.13, 1e-12) && gbr.rows[0].k === 'mkt' && gbr.rows.some(r => r.k === 'cash'), gbr);
+
+// ── hedges in the trade book ──
+const hb0 = [{ day: 20000, side: 'DEPOSIT', amount: 1e6, why: 'Start' }, { day: 20000, side: 'BUY', sym: 'A', n: 'A', qty: 100, price: 9000, cost: 0 },
+    { day: 20010, side: 'HEDGE_OPEN', hid: 'h1', k: 'put', n: 'Protective put', legs: [{ side: 'buy', type: 'put', K: 24700 }], units: 65, paid: 6500, cost: 40, expiry: 20040 }];
+const hbk = P.book(hb0, P.TAX);
+check('book: a hedge opened takes its premium and costs from the cash and stays open', near(hbk.cash, 1e6 - 9e5 - 6540, 1e-6) && hbk.openHedges.length === 1 && hbk.hedgePL === 0 && hbk.hedgeTax === 0, { cash: hbk.cash, open: hbk.openHedges.length });
+const hb1 = P.book(hb0.concat([{ day: 20030, side: 'HEDGE_CLOSE', hid: 'h1', value: 26000, cost: 40 }]), P.TAX);
+check('book: closing it brings its value back; profit = value − premium − costs; taxed as F&O income at the slab rate',
+    near(hb1.cash, 1e6 - 9e5 - 6540 + 25960, 1e-6) && hb1.openHedges.length === 0 && near(hb1.hedgePL, 26000 - 6500 - 80, 1e-6) && near(hb1.hedgeTax, (26000 - 6580) * 0.3, 1e-6) && near(hb1.tax, hb1.stockTax + hb1.hedgeTax, 1e-9), hb1);
+const hb2 = P.book(hb0.concat([{ day: 20030, side: 'HEDGE_CLOSE', hid: 'h1', value: 0, cost: 0 }]), Object.assign({}, P.TAX, { fo: 0.2 }));
+check('book: a hedge that expired worthless is a loss, no tax; closing twice counts once', hb2.hedgePL === -6540 && hb2.hedgeTax === 0 &&
+    P.book(hb0.concat([{ day: 20030, side: 'HEDGE_CLOSE', hid: 'h1', value: 100, cost: 0 }, { day: 20031, side: 'HEDGE_CLOSE', hid: 'h1', value: 9999, cost: 0 }])).hedgePL === 100 - 6540);
+check('bookValue: the open hedges\' value on top', near(P.bookValue(hbk, { A: 9100 }, 8000), hbk.cash + 100 * 9100 + 8000, 1e-6) && near(P.bookValue(hbk, { A: 9100 }), hbk.cash + 910000, 1e-6));
+const rph = P.replay(hb0.concat([{ day: 20030, side: 'HEDGE_CLOSE', hid: 'h1', value: 26000, cost: 40 }]), [20000, 20010, 20020, 20030], () => 9000, () => 100, (h, i) => i === 2 ? 15000 : null);
+check('replay: an open hedge at its value that day (else what it cost), then the cash from closing it',
+    near(rph[1].v, 1e6 - 6540 + 6500, 1e-6) && near(rph[2].v, 1e6 - 6540 + 15000, 1e-6) && near(rph[3].v, 1e6 - 6540 + 25960, 1e-6), rph.map(r => r.v));
+
 console.log('\n' + (n - bad) + ' of ' + n + ' passed');
 process.exit(bad ? 1 : 0);
