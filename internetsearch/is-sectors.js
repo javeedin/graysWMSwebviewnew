@@ -1075,8 +1075,28 @@ var ISX = (function () {
         });
     }
 
+    /**
+     * A theme of your own from code (the planner's "follow my holdings"): baskets of at most 15, so the Sectors tab reads their
+     * prices and gives each stock a call. → the new theme keys, once the prices are read.
+     */
+    function addTheme(name, syms, q) {
+        var list = E.uniq((syms || []).map(function (s) { s = String(s || '').trim().toUpperCase(); return !s ? '' : /\.(NS|BO)$/.test(s) ? s : s + '.NS'; }).filter(Boolean));
+        var have = {}; sectors().forEach(function (sec) { (sec.basket || []).forEach(function (b) { have[b.s] = 1; }); });
+        list = list.filter(function (s) { return !have[s]; });
+        if (!list.length) return Promise.resolve([]);
+        var keys = [];
+        for (var i = 0; i < list.length; i += 15) {
+            var part = list.slice(i, i + 15), k = 'c_' + E.uid(''), nm = (name + (list.length > 15 ? ' ' + (i / 15 + 1) : '')).slice(0, 40);
+            S.custom.push({ k: k, n: nm, short: nm.replace(/\s+/g, '').slice(0, 8), g: 'custom', idx: [], q: q || nm + ' stocks India', basket: part.map(function (s) { return { s: s, n: s.replace(/\.(NS|BO)$/, '') }; }),
+                drivers: [], catalysts: ['Stocks you hold — followed so the planner can plan with them'], risks: ['Small baskets swing more than the market'] });
+            keys.push(k);
+        }
+        save();
+        return refresh(false).then(function () { return keys; });
+    }
+
     return {
-        mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground,
+        mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground, addTheme: addTheme,
         aiCard: aiCard, running: running, ticking: ticking, sectors: sectors, secOf: secOf, mounted: function () { return !!el; },
         state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY, DRV: DRV, pxMode: pxMode, OUTLOOKS: OUTLOOKS, BRIEF: BRIEF }; }
     };

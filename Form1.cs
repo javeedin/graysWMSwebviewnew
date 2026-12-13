@@ -2366,6 +2366,11 @@ navPanel.Controls.Add(wmsDevButton);
                                     await HandleWebSearchAction(wv, action, root, requestId);
                                     break;
 
+                                // Internet Search › Buy & sell › Trading accounts: broker sign-in in an app window, read-only holdings / funds, Kite basket (Form1_BrokerHandlers.cs)
+                                case var bkAction when IsBrokerAction(bkAction):
+                                    await HandleBrokerAction(wv, action, root, requestId);
+                                    break;
+
                                 // Agent Flow (agentflow/index.html): one Claude call per AI node / Build with AI (kill switch, audited)
                                 case var afAction when IsAgentFlowAction(afAction):
                                     await HandleAgentFlowAction(wv, action, root, requestId);

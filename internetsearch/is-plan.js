@@ -37,6 +37,7 @@ var ISPL = (function () {
         if (!Array.isArray(d.add)) d.add = [];
         if (!d.boost || typeof d.boost !== 'object') d.boost = {};
         if (!d.locks || typeof d.locks !== 'object') d.locks = {};
+        d.mp = Object.assign({ view: 'cards', kind: 'all', q: '', sort: 'new', dir: -1, acct: '' }, d.mp && typeof d.mp === 'object' ? d.mp : {});
         return d;
     }
     function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* full */ } }
@@ -243,10 +244,12 @@ var ISPL = (function () {
         el.innerHTML =
             '<div class="pl">' +
             '<div class="mk-top"><div class="mk-title"><i class="fas fa-sack-dollar"></i> Buy &amp; sell planner</div><span class="mk-status pl-status"></span><span class="sp"></span>' +
-            '<div class="seg pl-views"><button data-v="plan"><i class="fas fa-wand-magic-sparkles"></i> Plan</button><button data-v="saved"><i class="fas fa-folder-open"></i> My plans <span class="pl-savedn"></span></button></div>' +
+            '<div class="seg pl-views"><button data-v="plan"><i class="fas fa-wand-magic-sparkles"></i> Plan</button><button data-v="saved"><i class="fas fa-folder-open"></i> My plans <span class="pl-savedn"></span></button>' +
+                (window.ISBK ? '<button data-v="accts" title="Your demat / trading accounts: holdings next to your plans"><i class="fas fa-building-columns"></i> Trading accounts <span class="pl-acctn"></span></button>' : '') + '</div>' +
             '<button class="btn pl-set" title="Tax rates, selling costs, interest on cash"><i class="fas fa-sliders"></i> Tax &amp; costs</button></div>' +
             '<div class="pl-planview"><div class="pl-grid"><div class="sx-card pl-form"></div><div class="pl-out"></div></div></div>' +
             '<div class="pl-savedview" hidden></div>' +
+            '<div class="pl-acctview" hidden></div>' +
             '<div class="sx-foot muted"><i class="fas fa-circle-info"></i> The planner uses the Sectors tab\'s prices (NSE closes, Yahoo Finance), growth scores and stock calls. Expected growth is an estimate from the market view you choose, ' +
             'each stock\'s beta, call and sector; the futures are simulated from the stocks\' own monthly moves over the last two years, re-centred on that estimate — the past moves give the size of the swings, not the direction. ' +
             'Tax follows the rates in Tax &amp; costs (check the current law). Information, not investment advice — markets can do worse than any simulation.</div>' +
@@ -255,8 +258,9 @@ var ISPL = (function () {
         el.querySelector('.pl-set').onclick = settingsDialog;
         each(el, '.pl-views [data-v]', function (b) { b.onclick = function () { setView(b.getAttribute('data-v')); }; });
         C.wireLinks(el);
+        if (window.ISBK) ISBK.init(brokerApi());
         setView(view);
-        loadSaved().then(function () { paintSavedN(); if (view === 'saved') paintSaved(); });
+        loadSaved().then(function () { paintSavedN(); if (view === 'saved') paintSaved(); if (window.ISBK) ISBK.onPlans(); });
         onShow();
     }
     function onShow() {
@@ -294,7 +298,9 @@ var ISPL = (function () {
         each(el, '.pl-views [data-v]', function (b) { b.classList.toggle('on', b.getAttribute('data-v') === v); });
         el.querySelector('.pl-planview').hidden = v !== 'plan';
         el.querySelector('.pl-savedview').hidden = v !== 'saved';
+        el.querySelector('.pl-acctview').hidden = v !== 'accts';
         if (v === 'saved') paintSaved();
+        if (v === 'accts' && window.ISBK) ISBK.paint(el.querySelector('.pl-acctview'));
     }
     function paintStatus() {
         var s = el && el.querySelector('.pl-status');
@@ -526,6 +532,7 @@ var ISPL = (function () {
         out.innerHTML =
             '<div class="pl-stale sx-card" hidden><i class="fas fa-rotate"></i> New prices are in. <button class="btn sm btn-primary pl-upd">Update the plan</button></div>' +
             '<div class="pl-dirty sx-card" hidden></div>' +
+            (S.src && S.src.acct ? '<div class="sx-card pl-srcb"><i class="fas fa-building-columns"></i><span>Planned from your <b>' + esc(S.src.acct.label) + '</b> holdings — <b>Save &amp; track</b> records them as bought (your shares and average cost) and links the plan to the account.</span><button class="btn sm pl-srcx" title="Plan without the account">✕</button></div>' : '') +
             '<div class="sx-card pl-hero"></div>' +
             '<div class="pl-row2"><div class="sx-card pl-fan"><div class="sx-h"><b>Your money over time</b><span class="muted">' + RES.sim.P.toLocaleString() + ' simulated futures · hover for any month</span></div><div class="pl-fanbox"></div><div class="pl-leg"></div></div>' +
             '<div class="sx-card pl-hitc"><div class="sx-h"><b>When you get there</b></div><div class="pl-hitbox"></div><div class="pl-hitt"></div></div></div>' +
@@ -538,6 +545,7 @@ var ISPL = (function () {
             '<div class="pl-aibox"></div>' +
             '<details class="sx-card pl-assume"><summary><b>How these numbers are made</b></summary><div class="pl-assumeb"></div></details>';
         out.querySelector('.pl-upd').onclick = function () { run(); };
+        var srcx = out.querySelector('.pl-srcx'); if (srcx) srcx.onclick = function () { S.src = null; save(); paintOut(); };
         paintHero(); paintFan(); paintHit(); paintAlloc(); paintBoost(); paintWhy(); paintWhatIf(); paintSell(); paintBt(); paintHedge(); paintAssume(); paintDirty();
         if (RES.D.key !== (data() || {}).key) paintStale();
     }
@@ -1249,8 +1257,9 @@ var ISPL = (function () {
     function planFromRes(name) {
         var i = RES.inp, s = RES.sim, hf = holdFor(), def = inr(i.amount) + ' → +' + inr(i.target) + ' in ' + P.months(RES.need.n) + ' · ' + (P.RISK[i.risk] || {}).n;
         var mix = {}; RES.picks.forEach(function (p, k) { if (RES.alloc.w[k] > 0) mix[p.sym] = RES.alloc.w[k]; });
+        var src = S.src && S.src.acct ? S.src : null;
         return { id: 'pl' + Date.now().toString(36), name: name || def, created: Date.now(), status: 'PLANNED',
-            p: { inp: RES.inp, start: RES.start, need: RES.need, verdict: RES.verdict.k, pHit: s.pHit, holdFor: hf, conf: +S.conf || 0.6, M: s.M, H: s.H,
+            p: { acct: src ? src.acct : undefined, inp: RES.inp, start: RES.start, need: RES.need, verdict: RES.verdict.k, pHit: s.pHit, holdFor: hf, conf: +S.conf || 0.6, M: s.M, H: s.H,
                 bands: s.bands, hit: s.hit, invested: s.invested, amount: i.amount, monthly: i.monthly, target: i.target, goalAdd: goalValue() - RES.need.invested, mkt: RES.mkt.k, cash: RES.orders.cash,
                 mix: mix, share: 1 - RES.alloc.cash, rev: 0,
                 holdings: RES.picks.map(function (p, k) { var o = RES.orders.rows.filter(function (r) { return r.sym === p.sym; })[0]; return { sym: p.sym, n: p.n, k: p.k, sn: p.sn, w: RES.alloc.w[k], qty: o ? o.qty : 0, price: p.price, buy: p.price, exit: RES.exits[k], call0: p.call.k, booster: !!p.booster }; }).filter(function (h) { return h.w > 0; }) } };
@@ -1262,12 +1271,15 @@ var ISPL = (function () {
         var pl0 = planFromRes();
         C.modal({
             title: 'Save & track this plan', html: '<label class="pl-l">Name<input class="pl-in pl-nm" value="' + esc(pl0.name) + '"></label>' +
-                '<label class="pl-chk"><input type="checkbox" class="pl-bought"> I have bought these shares for real — enter what I paid (the plan is then locked)</label>' +
+                '<label class="pl-chk"><input type="checkbox" class="pl-bought"' + (S.src ? ' checked' : '') + '> I have bought these shares for real — enter what I paid (the plan is then locked)' +
+                (S.src ? ' <b>— filled in from your ' + esc(S.src.acct.label) + ' account</b>' : '') + '</label>' +
+                (S.src ? '<p class="muted"><i class="fas fa-building-columns"></i> The plan is linked to your ' + esc(S.src.acct.label) + ' account: My plans compares the two every time it reads the account.</p>' : '') +
                 '<p class="muted">Saved as a plan, it shows what it would be worth if you had bought it today. Buy it on paper or for real from My plans whenever you are ready.</p>',
             buttons: [{ label: 'Cancel' }, {
                 label: 'Save', kind: 'primary', click: function (close, back) {
                     var pl = planFromRes(back.querySelector('.pl-nm').value.trim());
-                    if (back.querySelector('.pl-bought').checked) { setTimeout(function () { confirmBuy(pl, 'real', true); }, 0); return; }
+                    if (back.querySelector('.pl-bought').checked) { var pre = S.src ? S.src.pre : null; setTimeout(function () { confirmBuy(pl, 'real', true, pre); }, 0); return; }
+                    if (S.src) { S.src = null; save(); }
                     addPlan(pl).then(function () { C.toast('Saved — open it from My plans', 'ok'); });
                 }
             }]
@@ -1364,11 +1376,13 @@ var ISPL = (function () {
     }
 
     // ── confirming the buy: paper (the last close) or real (your prices) — the plan is locked ──
-    function confirmBuy(pl, kind, isNew) {
+    /** pre = {sym: {qty, price}} — what your trading account shows (the shares and the average cost), used instead of the planned ones. */
+    function confirmBuy(pl, kind, isNew, pre) {
         var p = pl.p, paper = kind === 'paper', day = today(), mix = mixOf(p);
+        pre = !paper && pre ? pre : null;
         var rows = p.holdings.map(function (h) {
-            var px = priceNow(h.sym) || h.price, w = mix[h.sym] != null ? mix[h.sym] : h.w;
-            return { sym: h.sym, n: h.n, k: h.k, w: w, price: px, qty: px > 0 ? Math.floor(p.amount * w / px) : 0 };
+            var px = priceNow(h.sym) || h.price, w = mix[h.sym] != null ? mix[h.sym] : h.w, q = pre && pre[h.sym];
+            return { sym: h.sym, n: h.n, k: h.k, w: w, price: q && q.price > 0 ? q.price : px, qty: q ? Math.floor(q.qty) : pre ? 0 : px > 0 ? Math.floor(p.amount * w / px) : 0 };
         });
         function tableHtml() {
             return '<table class="sx-rt pl-btab"><thead><tr><th>Stock</th><th class="r">Share</th><th class="r">Shares</th><th class="r">Price</th><th class="r">Value</th></tr></thead><tbody>' +
@@ -1380,17 +1394,20 @@ var ISPL = (function () {
                 }).join('') + '</tbody><tfoot><tr><td colspan="4"><b>In shares</b> <span class="muted">+ costs ' + S.tax.cost + '%</span></td><td class="r pl-btot"></td></tr></tfoot></table>';
         }
         function totals(back) {
-            var tr = P.buyTrades(p.amount, rows, day, taxSet(), 'Plan buy'), b = P.book(tr, taxSet()), inv = 0, cost = 0;
+            // shares you already hold (from your account): the money in is what they cost you, so none is cut to fit the plan's amount
+            var amt = p.amount;
+            if (pre) { var paid = 0; rows.forEach(function (r) { paid += r.qty * r.price * (1 + taxSet().cost); }); amt = Math.max(p.amount, Math.ceil(paid)); }
+            var tr = P.buyTrades(amt, rows, day, taxSet(), 'Plan buy'), b = P.book(tr, taxSet()), inv = 0, cost = 0;
             tr.forEach(function (x) { if (x.side === 'BUY') { inv += x.qty * x.price; cost += x.cost; } });
             back.querySelector('.pl-btot').innerHTML = '<b>' + esc(inr(inv, true)) + '</b>';
-            back.querySelector('.pl-bsum').innerHTML = 'Money in <b>' + esc(inr(p.amount, true)) + '</b> · shares <b>' + esc(inr(inv, true)) + '</b> · costs ' + esc(inr(cost, true)) + ' · cash left <b>' + esc(inr(b.cash, true)) + '</b>' +
+            back.querySelector('.pl-bsum').innerHTML = 'Money in <b>' + esc(inr(amt, true)) + '</b> · shares <b>' + esc(inr(inv, true)) + '</b> · costs ' + esc(inr(cost, true)) + ' · cash left <b>' + esc(inr(b.cash, true)) + '</b>' +
                 (tr.some(function (x, i) { return x.side === 'BUY' && x.qty < (rows.filter(function (r) { return r.sym === x.sym; })[0] || {}).qty; }) ? ' <span class="pl-bad">— a share or two less so the costs fit</span>' : '');
             return tr;
         }
         C.modal({
             title: paper ? 'Paper trade — buy at the last close' : 'I bought them — enter what you paid', wide: true,
             html: (isNew ? '<label class="pl-l">Name<input class="pl-in pl-nm" value="' + esc(pl.name) + '"></label>' : '') +
-                '<p class="pl-lockinfo"><i class="fas fa-lock"></i> ' + (paper ? 'Paper money: every stock is bought at its close of <b>' + esc(dayDate(day)) + '</b>, costs included.' : 'Enter the shares and prices you really paid.') +
+                '<p class="pl-lockinfo"><i class="fas fa-lock"></i> ' + (paper ? 'Paper money: every stock is bought at its close of <b>' + esc(dayDate(day)) + '</b>, costs included.' : pre ? 'Filled in from your trading account: its shares and average cost. Correct anything that differs.' : 'Enter the shares and prices you really paid.') +
                 ' Confirming <b>locks the plan</b>: its stocks, shares and prices are fixed, nothing can be edited. From then on only trades change it — sell, add money, rebalance, close — and each one is recorded.</p>' +
                 '<div class="sx-scroll">' + tableHtml() + '</div><div class="pl-bsum"></div>' +
                 (p.monthly ? '<p class="muted">Your plan adds ' + esc(inr(p.monthly)) + ' a month — My plans reminds you each month (Add money).</p>' : ''),
@@ -1415,6 +1432,7 @@ var ISPL = (function () {
                     p.locked = { at: Date.now(), day: day, by: C.user() || '' };
                     p.meta = {}; rows.forEach(function (r) { p.meta[r.sym] = { n: r.n, k: r.k }; });
                     pl.status = 'ACTIVE';
+                    if (isNew && S.src) { S.src = null; save(); }
                     (isNew ? addPlan(pl) : persistPlan(pl)).then(function () { C.toast((paper ? 'Paper trade started' : 'Bought') + ' — the plan is locked', 'ok'); });
                     OPEN = pl.id; setView('saved');
                 }
@@ -1517,7 +1535,13 @@ var ISPL = (function () {
                 each(back, '[data-rm]', function (b) { b.onclick = function () { st.mode = b.getAttribute('data-rm'); each(back, '[data-rm]', function (x) { x.classList.toggle('on', x === b); }); body(back); }; });
                 back.querySelector('.pl-rthv').onchange = function () { st.th = +this.value; body(back); };
             },
-            buttons: [{ label: 'Cancel' }, {
+            buttons: [{ label: 'Cancel' }].concat(!paper && window.ISBK && ISBK.canSend(pl) ? [{
+                label: '<i class="fas fa-paper-plane"></i> ' + esc(ISBK.sendLabel(pl)), click: function (close, back) {
+                    if (!prev || !prev.trades.length) return false;
+                    ISBK.sendOrders(pl, prev.trades.map(function (x) { var inp = back.querySelector('[data-rp="' + x.sym + '"]'), pr = inp ? +inp.value : x.price; return { sym: x.sym, n: x.n, side: x.side, qty: x.qty, price: pr > 0 ? pr : x.price }; }), 'The rebalance');
+                    return false;
+                }
+            }] : []).concat([{
                 label: '<i class="fas fa-scale-balanced"></i> ' + (paper ? 'Rebalance on paper' : 'Record these trades'), kind: 'primary', click: function (close, back) {
                     if (!prev || !prev.trades.length) return false;
                     var tr = prev.trades.map(function (x) {
@@ -1529,7 +1553,7 @@ var ISPL = (function () {
                     }
                     addTrades(pl, tr, 'Rebalanced — ' + tr.length + ' trade' + (tr.length === 1 ? '' : 's'));
                 }
-            }]
+            }])
         });
     }
     function closeDialog(pl) {
@@ -1574,25 +1598,146 @@ var ISPL = (function () {
             '<span class="pl-lockb" title="Locked when the buy was confirmed — changed only by trades"><i class="fas fa-lock"></i></span>';
     }
     function vsNifty(t) { return t.nifty != null ? t.value - t.nifty : null; }
+    function kindOf(pl) { return pl.status === 'CLOSED' ? 'closed' : !pl.p.trades ? 'planned' : pl.p.kind === 'real' ? 'real' : 'paper'; }
+    var KINDS = [{ k: 'all', n: 'All' }, { k: 'planned', n: 'Planned' }, { k: 'paper', n: 'Paper' }, { k: 'real', n: 'Real money' }, { k: 'closed', n: 'Closed' }];
+    var SORTS = [{ k: 'new', n: 'Newest first', d: -1 }, { k: 'name', n: 'Name', d: 1 }, { k: 'worth', n: 'Worth', d: -1 }, { k: 'profit', n: 'Profit %', d: -1 }, { k: 'nifty', n: 'Against Nifty', d: -1 },
+        { k: 'sig', n: 'Sell signals', d: -1 }, { k: 'gap', n: 'Mix gap', d: -1 }, { k: 'acct', n: 'Trading account', d: 1 }];
+    function acctChip(pl, sm) { return window.ISBK ? ISBK.chip(pl, sm) : ''; }
+    function acctName(pl) { return window.ISBK ? ISBK.nameOf(pl) : ''; }
+    /** Every saved plan with its tracking numbers, the ones the filters keep, sorted. */
+    function mpRows() {
+        var all = SAVED.map(function (pl) { var t = trackOf(pl); return { pl: pl, t: t, kind: kindOf(pl), vn: vsNifty(t), acct: acctName(pl) }; });
+        var q = String(S.mp.q || '').trim().toLowerCase(), words = q ? q.split(/\s+/) : [];
+        var shown = all.filter(function (r) {
+            if (S.mp.kind !== 'all' && r.kind !== S.mp.kind) return false;
+            if (S.mp.acct === '-' && r.pl.p.acct) return false;
+            if (S.mp.acct && S.mp.acct !== '-' && (!r.pl.p.acct || r.pl.p.acct.id !== S.mp.acct)) return false;
+            if (!words.length) return true;
+            var hay = (r.pl.name + ' ' + r.acct + ' ' + (r.pl.p.holdings || []).map(function (h) { return h.n + ' ' + code(h.sym); }).join(' ') + ' ' + Object.keys(mixOf(r.pl.p)).map(code).join(' ')).toLowerCase();
+            return words.every(function (w) { return hay.indexOf(w) >= 0; });
+        });
+        var key = {
+            new: function (r) { return r.pl.created; }, name: function (r) { return r.pl.name.toLowerCase(); }, worth: function (r) { return r.t.value; },
+            profit: function (r) { return r.t.invested ? r.t.gain / r.t.invested : 0; }, nifty: function (r) { return r.vn == null ? -Infinity : r.vn / (r.t.invested || 1); },
+            sig: function (r) { return r.t.signals.length; }, gap: function (r) { return r.t.drift && r.t.drift.max != null ? r.t.drift.max : -1; }, acct: function (r) { return r.acct || '~'; }
+        }[S.mp.sort] || function (r) { return r.pl.created; };
+        var dir = S.mp.dir || -1;
+        shown.sort(function (a, b) { var x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir || b.pl.created - a.pl.created; });
+        return { all: all, shown: shown };
+    }
+    function tone(v, base) { return Math.abs(v) < base * 0.005 ? '' : v >= 0 ? 'up' : 'down'; }
     function paintSaved() {
         var box = el && el.querySelector('.pl-savedview');
         if (!box) return;
         if (OPEN) { paintTracker(box); return; }
         if (!savedLoaded) { box.innerHTML = '<div class="sx-card"><i class="fas fa-circle-notch fa-spin"></i> Loading your plans…</div>'; return; }
-        if (!SAVED.length) { box.innerHTML = '<div class="sx-card pl-intro"><h3><i class="fas fa-folder-open"></i> No saved plans yet</h3><p>Make a plan, then <b>Paper trade this plan</b> to test it with paper money day by day, or <b>Save &amp; track</b> it. A bought plan is locked: only trades change it — sell, add money, rebalance — and My plans shows whether you are ahead of the plan, the same money in Nifty, and which stocks to sell.</p><p class="muted">' + esc(DB.note || '') + '</p></div>'; return; }
-        box.innerHTML = '<div class="pl-cards">' + SAVED.map(function (pl) {
-            var t = trackOf(pl), p = pl.p, vn = vsNifty(t), bought = !!p.trades;
-            return '<div class="sx-card pl-pc" data-id="' + esc(pl.id) + '"><div class="pl-pch"><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span></div>' +
-                '<div class="muted">' + (bought ? (pl.status === 'CLOSED' ? 'Closed ' + esc(dayDate(p.closed.day)) : 'Bought ' + esc(dayDate(p.start))) : 'Made ' + esc(dayDate(p.start))) + ' · ' + (bought ? Object.keys(t.book.pos).filter(function (s) { return t.book.pos[s].qty > 0; }).length : p.holdings.length) + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div>' +
-                '<div class="pl-pcv"><div><span>' + (bought ? 'Worth now' : 'If bought then') + '</span><b>' + esc(inr(t.value)) + '</b></div><div><span>Profit</span><b class="' + (Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'up' : 'down') + '">' + esc(inr(t.gain)) + '</b><small>' + pct(t.gain / t.invested, 1) + '</small></div>' +
-                (vn != null ? '<div><span>vs Nifty</span><b class="' + (Math.abs(vn) < t.invested * 0.005 ? '' : vn >= 0 ? 'up' : 'down') + '">' + (vn >= 0 ? '+' : '') + esc(inr(vn)) + '</b><small>same money in Nifty</small></div>'
-                    : '<div><span>Against the plan</span>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<b>—</b>') + '</div>') + '</div>' +
-                (bought && pl.status === 'ACTIVE' ? '<div class="pl-pcx"><span>Against the plan: ' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '—') + '</span><span>Mix gap: <b class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</b></span><span>' + (p.trades.length - 1) + ' trades</span></div>' : '') +
-                (t.signals.length ? '<div class="pl-sigs">' + t.signals.slice(0, 3).map(function (s) { return '<span class="pl-sig t' + s.tone + '">' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>'; }).join('') + (t.signals.length > 3 ? '<span class="muted">+' + (t.signals.length - 3) + ' more</span>' : '') + '</div>' : '<div class="muted">' + (pl.status === 'CLOSED' ? 'Closed with ' + esc(inr(p.closed.gain)) + ' profit before tax' : 'No sell signals') + '</div>') +
-                '<div class="pl-pca">' + (bought && pl.status === 'ACTIVE' ? '<button class="btn sm" data-rebal="' + esc(pl.id) + '"><i class="fas fa-scale-balanced"></i> Rebalance</button>' : '') +
-                (!bought ? '<button class="btn sm" data-pbuy="' + esc(pl.id) + '"><i class="fas fa-flask"></i> Paper buy</button>' : '') +
-                '<button class="btn sm btn-primary" data-open="' + esc(pl.id) + '">Open</button><button class="btn sm" data-del="' + esc(pl.id) + '" title="Delete"><i class="fas fa-trash"></i></button></div></div>';
-        }).join('') + '</div>';
+        if (!SAVED.length) {
+            box.innerHTML = '<div class="sx-card pl-intro"><h3><i class="fas fa-folder-open"></i> No saved plans yet</h3><p>Make a plan, then <b>Paper trade this plan</b> to test it with paper money day by day, or <b>Save &amp; track</b> it. A bought plan is locked: only trades change it — sell, add money, rebalance — and My plans shows whether you are ahead of the plan, the same money in Nifty, and which stocks to sell.</p>' +
+                (window.ISBK ? '<p>Already hold shares with a broker? <a href="#" class="pl-goacct">Connect your trading account</a> and make a plan from your holdings.</p>' : '') + '<p class="muted">' + esc(DB.note || '') + '</p></div>';
+            var ga = box.querySelector('.pl-goacct'); if (ga) ga.onclick = function (e) { e.preventDefault(); setView('accts'); };
+            return;
+        }
+        var R0 = mpRows(), cnt = { all: R0.all.length };
+        R0.all.forEach(function (r) { cnt[r.kind] = (cnt[r.kind] || 0) + 1; });
+        var accts = window.ISBK ? ISBK.list() : [];
+        box.innerHTML = '<div class="pl-mpbar">' +
+            '<div class="pl-mpk">' + KINDS.filter(function (k) { return k.k === 'all' || cnt[k.k]; }).map(function (k) { return '<button class="pl-chip' + (S.mp.kind === k.k ? ' on' : '') + '" data-mk="' + k.k + '">' + esc(k.n) + ' <b>' + (cnt[k.k] || 0) + '</b></button>'; }).join('') + '</div>' +
+            '<label class="pl-mpq"><i class="fas fa-magnifying-glass"></i><input class="pl-in" placeholder="Find a plan or a stock" value="' + esc(S.mp.q || '') + '"></label>' +
+            (accts.length ? '<select class="pl-in pl-mpa" title="Trading account"><option value="">Every account</option>' + accts.map(function (a) { return '<option value="' + esc(a.id) + '"' + (S.mp.acct === a.id ? ' selected' : '') + '>' + esc(a.label) + '</option>'; }).join('') + '<option value="-"' + (S.mp.acct === '-' ? ' selected' : '') + '>No account linked</option></select>' : '') +
+            '<select class="pl-in pl-mps" title="Sort">' + SORTS.map(function (o) { return '<option value="' + o.k + '"' + (S.mp.sort === o.k ? ' selected' : '') + '>' + esc(o.n) + '</option>'; }).join('') + '</select>' +
+            '<button class="btn sm pl-mpd" title="Reverse the order"><i class="fas ' + (S.mp.dir > 0 ? 'fa-arrow-up-short-wide' : 'fa-arrow-down-wide-short') + '"></i></button>' +
+            '<span class="sp"></span>' +
+            '<div class="seg pl-mpv" role="tablist" aria-label="View"><button data-mv="cards" class="' + (S.mp.view !== 'list' ? 'on' : '') + '" title="Card view"><i class="fas fa-grip"></i> Cards</button><button data-mv="list" class="' + (S.mp.view === 'list' ? 'on' : '') + '" title="List view"><i class="fas fa-list"></i> List</button></div>' +
+            '</div><div class="pl-mpres"></div>';
+        function repaint() { save(); paintMpRes(box.querySelector('.pl-mpres')); }
+        each(box, '[data-mk]', function (b) { b.onclick = function () { S.mp.kind = b.getAttribute('data-mk'); each(box, '[data-mk]', function (x) { x.classList.toggle('on', x === b); }); repaint(); }; });
+        each(box, '[data-mv]', function (b) { b.onclick = function () { S.mp.view = b.getAttribute('data-mv'); each(box, '[data-mv]', function (x) { x.classList.toggle('on', x === b); }); repaint(); }; });
+        var qi = box.querySelector('.pl-mpq input'), qt = null;
+        qi.oninput = function () { clearTimeout(qt); qt = setTimeout(function () { S.mp.q = qi.value; repaint(); }, 150); };
+        qi.onkeydown = function (e) { if (e.key === 'Escape' && qi.value) { e.stopPropagation(); qi.value = ''; S.mp.q = ''; repaint(); } };
+        box.querySelector('.pl-mps').onchange = function () { S.mp.sort = this.value; S.mp.dir = (SORTS.filter(function (o) { return o.k === S.mp.sort; })[0] || { d: -1 }).d; paintSaved(); save(); };
+        box.querySelector('.pl-mpd').onclick = function () { S.mp.dir = -(S.mp.dir || -1); paintSaved(); save(); };
+        var sa = box.querySelector('.pl-mpa'); if (sa) sa.onchange = function () { S.mp.acct = sa.value; repaint(); };
+        paintMpRes(box.querySelector('.pl-mpres'), R0);
+    }
+    function totalsOf(rows) {
+        var g = {};
+        rows.forEach(function (r) {
+            var k = r.kind === 'closed' ? null : r.kind; if (!k) return;
+            var o = g[k] || (g[k] = { n: 0, put: 0, worth: 0, gain: 0, nifty: 0, nN: 0 });
+            o.n++; o.put += r.t.invested || 0; o.worth += r.t.value || 0; o.gain += r.t.gain || 0;
+            if (r.vn != null) { o.nifty += r.vn; o.nN++; }
+        });
+        return g;
+    }
+    function paintMpRes(box, R0) {
+        if (!box) return;
+        var R = R0 || mpRows(), rows = R.shown, list = S.mp.view === 'list';
+        var tot = totalsOf(rows), TN = { real: 'Real money', paper: 'Paper trading', planned: 'Planned — if bought on the day it was made' };
+        var sum = ['real', 'paper', 'planned'].filter(function (k) { return tot[k]; }).map(function (k) {
+            var o = tot[k];
+            return '<div class="pl-mpt ' + k + '"><span>' + esc(TN[k]) + ' <small>' + o.n + ' plan' + (o.n === 1 ? '' : 's') + '</small></span><b>' + esc(inr(o.worth)) + '</b><small>put in ' + esc(inr(o.put)) + ' · <span class="' + tone(o.gain, o.put) + '">' + esc(inr(o.gain)) + ' ' + pct(o.put ? o.gain / o.put : 0, 1) + '</span>' +
+                (o.nN ? ' · vs Nifty <span class="' + tone(o.nifty, o.put) + '">' + (o.nifty >= 0 ? '+' : '') + esc(inr(o.nifty)) + '</span>' : '') + '</small></div>';
+        }).join('');
+        var head = '<div class="pl-mpsum">' + sum + '<span class="pl-mpn muted">' + (rows.length === R.all.length ? rows.length + ' plans' : rows.length + ' of ' + R.all.length + ' plans') + '</span></div>';
+        if (!rows.length) { box.innerHTML = head + '<div class="sx-card muted pl-mpnone"><i class="fas fa-filter-circle-xmark"></i> No plan matches — <a href="#" class="pl-mpclr">clear the filters</a></div>'; wireRes(); return; }
+        box.innerHTML = head + (list ? listHtml(rows) : '<div class="pl-cards">' + rows.map(cardHtml).join('') + '</div>');
+        wireRes();
+        function wireRes() {
+            var clr = box.querySelector('.pl-mpclr');
+            if (clr) clr.onclick = function (e) { e.preventDefault(); S.mp.kind = 'all'; S.mp.q = ''; S.mp.acct = ''; save(); paintSaved(); };
+            wireCards(box);
+            each(box, '[data-ls]', function (th) {
+                th.onclick = function () { var k = th.getAttribute('data-ls'); if (S.mp.sort === k) S.mp.dir = -(S.mp.dir || -1); else { S.mp.sort = k; S.mp.dir = (SORTS.filter(function (o) { return o.k === k; })[0] || { d: -1 }).d; } save(); paintSaved(); };
+            });
+            each(box, 'tr[data-row]', function (tr) { tr.onclick = function (e) { if (e.target.closest('button,a,select,input')) return; OPEN = tr.getAttribute('data-row'); paintSaved(); }; });
+        }
+    }
+    function cardHtml(r) {
+        var pl = r.pl, t = r.t, p = pl.p, vn = r.vn, bought = !!p.trades;
+        return '<div class="sx-card pl-pc" data-id="' + esc(pl.id) + '"><div class="pl-pch"><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span></div>' +
+            '<div class="muted">' + (bought ? (pl.status === 'CLOSED' ? 'Closed ' + esc(dayDate(p.closed.day)) : 'Bought ' + esc(dayDate(p.start))) : 'Made ' + esc(dayDate(p.start))) + ' · ' + nStocks(r) + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div>' +
+            acctChip(pl) +
+            '<div class="pl-pcv"><div><span>' + (bought ? 'Worth now' : 'If bought then') + '</span><b>' + esc(inr(t.value)) + '</b></div><div><span>Profit</span><b class="' + tone(t.gain, t.invested) + '">' + esc(inr(t.gain)) + '</b><small>' + pct(t.gain / t.invested, 1) + '</small></div>' +
+            (vn != null ? '<div><span>vs Nifty</span><b class="' + tone(vn, t.invested) + '">' + (vn >= 0 ? '+' : '') + esc(inr(vn)) + '</b><small>same money in Nifty</small></div>'
+                : '<div><span>Against the plan</span>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<b>—</b>') + '</div>') + '</div>' +
+            (bought && pl.status === 'ACTIVE' ? '<div class="pl-pcx"><span>Against the plan: ' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '—') + '</span><span>Mix gap: <b class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</b></span><span>' + (p.trades.length - 1) + ' trades</span></div>' : '') +
+            (t.signals.length ? '<div class="pl-sigs">' + t.signals.slice(0, 3).map(function (s) { return '<span class="pl-sig t' + s.tone + '">' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>'; }).join('') + (t.signals.length > 3 ? '<span class="muted">+' + (t.signals.length - 3) + ' more</span>' : '') + '</div>' : '<div class="muted">' + (pl.status === 'CLOSED' ? 'Closed with ' + esc(inr(p.closed.gain)) + ' profit before tax' : 'No sell signals') + '</div>') +
+            '<div class="pl-pca">' + actionBtns(pl, false) + '</div></div>';
+    }
+    function nStocks(r) { var p = r.pl.p; return p.trades ? Object.keys(r.t.book.pos).filter(function (s) { return r.t.book.pos[s].qty > 0; }).length : p.holdings.length; }
+    function actionBtns(pl, slim) {
+        var bought = !!pl.p.trades;
+        return (bought && pl.status === 'ACTIVE' ? '<button class="btn sm" data-rebal="' + esc(pl.id) + '" title="Rebalance"><i class="fas fa-scale-balanced"></i>' + (slim ? '' : ' Rebalance') + '</button>' : '') +
+            (!bought ? '<button class="btn sm" data-pbuy="' + esc(pl.id) + '" title="Paper buy"><i class="fas fa-flask"></i>' + (slim ? '' : ' Paper buy') + '</button>' : '') +
+            '<button class="btn sm btn-primary" data-open="' + esc(pl.id) + '">Open</button><button class="btn sm" data-del="' + esc(pl.id) + '" title="Delete"><i class="fas fa-trash"></i></button>';
+    }
+    function listHtml(rows) {
+        function th(k, n, cls) { var on = S.mp.sort === k; return '<th class="' + (cls || '') + (on ? ' on' : '') + '" data-ls="' + k + '">' + n + (on ? ' <i class="fas fa-caret-' + (S.mp.dir > 0 ? 'up' : 'down') + '"></i>' : '') + '</th>'; }
+        var tot = totalsOf(rows);
+        return '<div class="sx-card pl-lcard"><div class="sx-scroll"><table class="sx-rt pl-ltbl"><thead><tr>' + th('name', 'Plan') + th('new', 'Made / bought') + th('acct', 'Trading account') + th('worth', 'Put in → worth', 'r') + th('profit', 'Profit', 'r') +
+            th('nifty', 'vs Nifty', 'r') + '<th>Against the plan</th>' + th('gap', 'Mix gap', 'r') + th('sig', 'Signals') + '<th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+                var pl = r.pl, t = r.t, p = pl.p, bought = !!p.trades;
+                var sig = t.signals.length ? t.signals.slice(0, 2).map(function (s) { return '<span class="pl-sig t' + s.tone + '" title="' + esc((s.n ? s.n + ': ' : '') + s.t) + '">' + esc(s.n || s.t) + '</span>'; }).join('') + (t.signals.length > 2 ? ' <span class="muted">+' + (t.signals.length - 2) + '</span>' : '') : '<span class="muted">—</span>';
+                return '<tr data-row="' + esc(pl.id) + '" class="pl-lr k-' + r.kind + '"><td><b>' + esc(pl.name) + '</b><div class="pl-lsub">' + kindBadge(pl) + ' <span class="muted">' + nStocks(r) + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made</span></div></td>' +
+                    '<td class="pl-nw">' + esc(dayDate(bought && pl.status !== 'CLOSED' ? p.start : pl.status === 'CLOSED' ? p.closed.day : p.start)) + '<div class="muted pl-sm">' + (pl.status === 'CLOSED' ? 'closed' : bought ? 'bought' : 'made') + ' · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div></td>' +
+                    '<td>' + (acctChip(pl, true) || '<span class="muted">—</span>') + '</td>' +
+                    '<td class="r pl-nw">' + esc(inr(t.invested)) + ' → <b>' + esc(inr(t.value)) + '</b><div class="muted pl-sm">' + (bought ? 'worth now' : 'if bought then') + '</div></td>' +
+                    '<td class="r pl-nw"><b class="' + tone(t.gain, t.invested) + '">' + esc(inr(t.gain)) + '</b><div class="pl-sm ' + tone(t.gain, t.invested) + '">' + pct(t.invested ? t.gain / t.invested : 0, 1) + '</div></td>' +
+                    '<td class="r pl-nw">' + (r.vn != null ? '<b class="' + tone(r.vn, t.invested) + '">' + (r.vn >= 0 ? '+' : '') + esc(inr(r.vn)) + '</b>' : '<span class="muted">—</span>') + '</td>' +
+                    '<td>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<span class="muted">—</span>') + '</td>' +
+                    '<td class="r">' + (bought && pl.status === 'ACTIVE' && t.drift ? '<span class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</span>' : '<span class="muted">—</span>') + '</td>' +
+                    '<td class="pl-lsig">' + sig + '</td><td class="pl-nw r pl-lact">' + actionBtns(pl, true) + '</td></tr>';
+            }).join('') + '</tbody><tfoot>' +
+            ['real', 'paper', 'planned'].filter(function (k) { return tot[k]; }).map(function (k) {
+                var o = tot[k];
+                return '<tr class="pl-lt"><td colspan="3"><b>' + esc({ real: 'Real money', paper: 'Paper trading', planned: 'Planned (if bought)' }[k]) + '</b> <span class="muted">' + o.n + ' plan' + (o.n === 1 ? '' : 's') + '</span></td>' +
+                    '<td class="r pl-nw">' + esc(inr(o.put)) + ' → <b>' + esc(inr(o.worth)) + '</b></td><td class="r pl-nw"><b class="' + tone(o.gain, o.put) + '">' + esc(inr(o.gain)) + '</b> <small>' + pct(o.put ? o.gain / o.put : 0, 1) + '</small></td>' +
+                    '<td class="r pl-nw">' + (o.nN ? '<b class="' + tone(o.nifty, o.put) + '">' + (o.nifty >= 0 ? '+' : '') + esc(inr(o.nifty)) + '</b>' : '') + '</td><td colspan="4"></td></tr>';
+            }).join('') + '</tfoot></table></div></div>';
+    }
+    function wireCards(box) {
         function byId(id) { return SAVED.filter(function (x) { return x.id === id; })[0]; }
         each(box, '[data-open]', function (b) { b.onclick = function () { OPEN = b.getAttribute('data-open'); paintSaved(); }; });
         each(box, '[data-rebal]', function (b) { b.onclick = function () { rebalanceDialog(byId(b.getAttribute('data-rebal'))); }; });
@@ -1603,6 +1748,7 @@ var ISPL = (function () {
                 C.modal({ title: 'Delete this plan?', html: '<p>' + esc(pl.name) + (pl.p.trades ? ' — with its ' + pl.p.trades.length + ' trades' : '') + '</p>', buttons: [{ label: 'Cancel' }, { label: 'Delete', kind: 'danger', click: function () { SAVED = SAVED.filter(function (x) { return x.id !== id; }); DB.put('w2_sx_plans', { plan_id: id }, []); paintSavedN(); paintSaved(); } }] });
             };
         });
+        if (window.ISBK) ISBK.wireChips(box, function (id) { return byId(id); });
     }
     var SIG_IC = { goal: 'fa-flag-checkered', stop: 'fa-hand', trail: 'fa-arrow-trend-down', target: 'fa-bullseye', call: 'fa-thumbs-down', sector: 'fa-layer-group', time: 'fa-hourglass-end', rebalance: 'fa-scale-balanced', topup: 'fa-piggy-bank', hedge: 'fa-shield-halved', hedgeexit: 'fa-shield' };
     function sigAction(pl, s) {
@@ -1661,6 +1807,7 @@ var ISPL = (function () {
                 : '<div class="pl-lockbar open"><i class="fas fa-lock-open"></i><span>Not bought yet — this shows what the plan would be worth had you bought it on ' + esc(dayDate(p.start)) + '. <b>Paper buy now</b> tests it with paper money from today; <b>I bought them</b> records your real buy. Either one locks the plan.</span></div>') +
             '<div class="pl-tiles">' + tiles + '</div>' +
             '<div class="pl-sigbox">' + (t.signals.length ? t.signals.map(function (s) { return '<div class="pl-sig t' + s.tone + '"><i class="fas ' + (SIG_IC[s.k] || 'fa-bell') + '"></i><span>' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>' + sigAction(pl, s) + '</div>'; }).join('') : '<div class="muted"><i class="fas fa-circle-check"></i> ' + (pl.status === 'CLOSED' ? 'Closed.' : 'No sell signals today.') + '</div>') + '</div>' +
+            (window.ISBK && pl.status !== 'CLOSED' ? '<div class="pl-tacct"></div>' : '') +
             (bought && window.ISPH ? '<div class="pl-thedge"></div>' : '') +
             '<div class="pl-fanbox pl-tfan"></div><div class="pl-leg">' + legendHtml(true, pa.bench.length > 1) + '</div>' +
             (window.ISPB ? '<div class="pl-tbt"></div>' : '') +
@@ -1688,6 +1835,7 @@ var ISPL = (function () {
             try { ISPB.paint(box.querySelector('.pl-tbt'), { key: 'plan:' + pl.id, D: data(), mix: bmix, meta: bmeta, amount: p.amount, monthly: p.monthly, t: taxSet(), what: 'this plan' + (bought ? '\'s mix' : '') }); } catch (e) { /* the backtest is optional */ }
         }
         box.querySelector('.pl-again').onclick = function () { planAgain(pl); };
+        if (window.ISBK && box.querySelector('.pl-tacct')) { try { ISBK.trackerPanel(box.querySelector('.pl-tacct'), pl, t); } catch (e) { /* the account panel is optional */ } }
         function on(sel, fn) { var x = box.querySelector(sel); if (x) x.onclick = fn; }
         on('.pl-pb', function () { confirmBuy(pl, 'paper', false); });
         on('.pl-rbuy', function () { confirmBuy(pl, 'real', false); });
@@ -1713,8 +1861,39 @@ var ISPL = (function () {
             } };
     }
 
+    // ── trading accounts (is-broker.js): what the accounts page needs from the planner ──
+    function brokerApi() {
+        return {
+            saved: function () { return SAVED; }, loaded: function () { return savedLoaded; }, persist: persistPlan, addTrades: addTrades,
+            repaint: function () { paintAcctN(); if (view === 'saved') paintSaved(); }, setView: setView,
+            open: function (id) { OPEN = id; setView('saved'); },
+            data: data, priceNow: priceNow, candOf: candOf, metaOf: metaOf, bookOf: bookOf, mixOf: mixOf, targetOf: targetOf, today: today, dayDate: dayDate, taxSet: taxSet,
+            costPct: function () { return S.tax.cost; },
+            buyFrom: function (pl, pre) { confirmBuy(pl, 'real', false, pre); },
+            fromHoldings: fromHoldings
+        };
+    }
+    function paintAcctN() {
+        var n = el && el.querySelector('.pl-acctn');
+        if (n && window.ISBK) { var a = ISBK.list(); n.textContent = a.length ? '(' + a.length + ')' : ''; n.className = 'pl-acctn' + (ISBK.needsSignIn() ? ' warn' : ''); }
+    }
+    /**
+     * A plan from what you hold: Stocks I pick = your stocks, their shares of the money fixed to your account's mix (you can change
+     * them), the money = what they are worth. Save & track then records them as bought at your average cost, linked to the account.
+     * o = {acct {id, broker, label}, syms, weights {sym: share}, amount, target, years, risk, pre {sym: {qty, price}}}
+     */
+    function fromHoldings(o) {
+        S.mode = 'stocks'; S.stocks = o.syms.slice(); S.exclude = []; S.add = []; S.boost = {}; S.sectors = [];
+        S.locks = {}; Object.keys(o.weights || {}).forEach(function (k) { S.locks[k] = o.weights[k]; });
+        S.amount = P.inr(o.amount, true).replace('₹', ''); S.target = P.inr(o.target, true).replace('₹', ''); S.years = o.years || S.years; S.risk = o.risk || S.risk;
+        S.monthly = ''; S.cash = '0'; S.maxStocks = String(Math.min(30, Math.max(o.syms.length, 1)));
+        S.src = { acct: o.acct, pre: o.pre || {} };
+        save(); syncForm(); setView('plan'); run();
+        var f = el && el.querySelector('.pl-out'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
     return {
-        mountLauncher: mountLauncher, onShow: onShow, onData: onData, run: run, applyVariant: applyVariant,
+        mountLauncher: mountLauncher, onShow: onShow, onData: onData, run: run, applyVariant: applyVariant, paintAcctN: paintAcctN,
         state: function () { return { S: S, RES: RES, VAR: VAR, SAVED: SAVED, OPEN: OPEN, view: view, DATA: DATA, REAL: REAL }; },
         _build: build, _inputs: inputs, _persist: function (pl) { return persistPlan(pl); }
     };
