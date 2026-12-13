@@ -296,5 +296,62 @@ const rph = P.replay(hb0.concat([{ day: 20030, side: 'HEDGE_CLOSE', hid: 'h1', v
 check('replay: an open hedge at its value that day (else what it cost), then the cash from closing it',
     near(rph[1].v, 1e6 - 6540 + 6500, 1e-6) && near(rph[2].v, 1e6 - 6540 + 15000, 1e-6) && near(rph[3].v, 1e6 - 6540 + 25960, 1e-6), rph.map(r => r.v));
 
+// ── backtest: had you bought it on a past day ──
+check('addMonths: the last day of a shorter month', P.addMonths(Date.UTC(2024, 0, 31) / 864e5, 1) === Date.UTC(2024, 1, 29) / 864e5 && P.addMonths(Date.UTC(2024, 10, 15) / 864e5, 3) === Date.UTC(2025, 1, 15) / 864e5);
+check('xirr: 10 % in a year; flows on the way; nothing to solve → null', near(P.xirr([{ day: 0, amount: -100 }, { day: 365, amount: 110 }]), 0.1, 1e-7) &&
+    (() => { const r = P.xirr([{ day: 0, amount: -100 }, { day: 180, amount: -100 }, { day: 365, amount: 230 }]); let v = 0; [[0, -100], [180, -100], [365, 230]].forEach(([d, a]) => { v += a / Math.pow(1 + r, d / 365); }); return Math.abs(v) < 1e-6 && r > 0.1; })() &&
+    P.xirr([{ day: 0, amount: -100 }]) === null && P.xirr([{ day: 0, amount: 100 }, { day: 10, amount: 50 }]) === null);
+const BD0 = Date.UTC(2023, 0, 2) / 864e5, bdays = Array.from({ length: 400 }, (_, i) => BD0 + i);
+const zt = Object.assign({}, P.TAX, { cost: 0, cashRate: 0 });
+const lin = bdays.map((_, i) => 100 + i * 100 / 399), flat = bdays.map(() => 50);
+const b1 = P.backtest({ days: bdays, px: { A: lin, B: flat }, bench: lin, w: { A: 0.5, B: 0.5 }, amount: 100000, start: 0, how: 'once', t: zt, meta: { A: { n: 'Alpha' } } });
+check('backtest once: bought on the day in the mix, value at the end, its gain per stock', b1.buys === 2 && near(b1.value, 500 * 200 + 1000 * 50, 1e-6) && near(b1.gain, 50000, 1e-6) && near(b1.ret, 0.5, 1e-9) &&
+    b1.stocks[0].n === 'Alpha' && b1.stocks[0].qty === 500 && near(b1.stocks[0].avg, 100) && near(b1.stocks[0].ret, 1) && b1.stocks[1].ret === 0 && b1.deposits === 100000, b1);
+check('backtest once: Nifty twin (the same buys in Nifty) and Nifty with all the money; money-weighted return a year', near(b1.niftyOnce.value, 200000, 1e-6) && near(b1.nifty.value, 50000 * 2 + 50000 * 2, 1e-6) &&
+    near(b1.xirr, Math.pow(1.5, 365 / 399) - 1, 1e-6) && b1.maxDD === 0 && b1.worst.gain === 0, [b1.nifty, b1.niftyOnce, b1.xirr]);
+// a stock that halves and comes back: averaging buys cheaper
+const vee = bdays.map((d, i) => i < 31 ? 100 : i < 200 ? 50 : 100);
+const vOnce = P.backtest({ days: bdays, px: { A: vee }, bench: vee, w: { A: 1 }, amount: 100000, start: 0, how: 'once', t: zt });
+const vMon = P.backtest({ days: bdays, px: { A: vee }, bench: vee, w: { A: 1 }, amount: 100000, start: 0, how: 'monthly', n: 2, t: zt });
+check('backtest monthly: two monthly buys at 100 and 50 → average cost 66.7, value 150,000 where buying once is back at 100,000', near(vOnce.value, 100000) && vMon.buys === 2 && near(vMon.stocks[0].avg, 100000 / 1500, 1e-9) && near(vMon.value, 150000) &&
+    near(vMon.stocks[0].avgCut, 100000 / 1500 / 100 - 1, 1e-9) && vMon.done.k === 2 && vOnce.maxDD < -0.49, [vOnce.value, vMon.value, vMon.stocks[0]]);
+check('backtest monthly: the twin puts each buy in Nifty the same day; deep fall measured on the growth, not the money added', near(vMon.nifty.value, 150000) && vMon.maxDD > -0.5 && vMon.trades.filter(x => x.side === 'BUY').every(x => x.why === 'Monthly buy'));
+const vAll = P.backtest({ days: bdays, px: { A: vee }, bench: vee, w: { A: 1 }, amount: 100000, start: 0, how: 'monthly', n: 0, t: zt });
+check('backtest monthly: "every month to the end" = one buy a month in the window', vAll.done.of === 14 && vAll.done.k === 14 && vAll.buys === 14, vAll.done);
+const v24 = P.backtest({ days: bdays, px: { A: vee }, bench: vee, w: { A: 1 }, amount: 100000, start: 0, how: 'monthly', n: 24, t: zt });
+check('backtest monthly: buys that fall after the end leave the money in cash — and say so', v24.done.k === 14 && v24.done.of === 24 && v24.cash > 100000 * 10 / 24 - 1 && v24.notes.some(x => /14 of the 24/.test(x)), v24.notes);
+// average down: 100 → 85 → 70 → 100
+const dipP = bdays.map((d, i) => i < 50 ? 100 : i < 100 ? 85 : i < 150 ? 70 : 100);
+const dOnce = P.backtest({ days: bdays, px: { A: dipP }, bench: dipP, w: { A: 1 }, amount: 120000, start: 0, how: 'once', t: zt });
+const dDip = P.backtest({ days: bdays, px: { A: dipP }, bench: dipP, w: { A: 1 }, amount: 120000, start: 0, how: 'dips', dip: 0.1, first: 0.5, more: 3, t: zt });
+const dBuys = dDip.trades.filter(x => x.side === 'BUY');
+check('backtest dips: half at the start, more each time it closes another 10 % below the last buy — the cost falls, the gain is bigger', dBuys.length === 3 && dBuys[0].price === 100 && dBuys[1].price === 85 && dBuys[2].price === 70 &&
+    dBuys.slice(1).every(x => x.why === 'Bought more on a dip') && dDip.stocks[0].avg < 90 && dDip.gain > dOnce.gain && near(dOnce.gain, 0, 1e-6), dBuys);
+check('backtest dips: the third more-buy never came — that money is reported as never used', near(dDip.unused, 20000, 1e-6) && dDip.notes.some(x => /never used/.test(x)), [dDip.unused, dDip.notes]);
+const dRest = P.backtest({ days: bdays, px: { A: dipP }, bench: dipP, w: { A: 1 }, amount: 120000, start: 0, how: 'dips', dip: 0.1, first: 0.5, more: 3, rest: 6, t: zt });
+check('backtest dips: after 6 months the money not used is put in', dRest.unused === 0 && dRest.trades.some(x => x.why === 'The rest put in'), dRest.trades.filter(x => x.side === 'BUY').map(x => x.why));
+const left = P.backtest({ days: bdays.slice(0, 40), px: { A: bdays.slice(0, 40).map((d, i) => i === 1 ? 30 : 100) }, bench: flat.slice(0, 40), w: { A: 1 }, amount: 1050, start: 0, how: 'once', t: zt });
+check('backtest: what whole shares leave over waits for the next buy — never spent on a later dip by itself', left.buys === 1 && left.stocks[0].qty === 10 && near(left.cash, 50), [left.buys, left.cash]);
+const dWait = P.backtest({ days: bdays, px: { A: dipP }, bench: dipP, w: { A: 1 }, amount: 120000, start: 0, how: 'dips', dip: 0.1, first: 0.5, more: 3, rest: 24, t: zt });
+check('backtest dips: the rest not in yet at the end is "still waiting", not "never used"; the counts of dip buys', dWait.waiting && dWait.dipBuys === 2 && dWait.notes.some(x => /still waiting in cash/.test(x)) && !dDip.waiting && dRest.restAt != null, dWait.notes);
+const small = P.backtest({ days: bdays, px: { A: bdays.map(() => 5000), B: bdays.map(() => 5000) }, bench: flat, w: { A: 0.5, B: 0.5 }, amount: 24000, start: 0, how: 'monthly', n: 12, t: zt });
+check('backtest monthly: small buys that whole shares do not fit — the cash left over is said', small.leftover > 0 && small.notes.some(x => /whole shares did not fit/.test(x)) && small.stocks.every(s => s.buys >= 1 && s.buys < 12), [small.leftover, small.stocks.map(s => s.buys)]);
+// a stock that starts trading later, costs, cash earning, top-ups, tax
+const late = bdays.map((d, i) => i < 10 ? null : 200);
+const bLate = P.backtest({ days: bdays, px: { A: flat, C: late }, bench: flat, w: { A: 0.5, C: 0.4 }, amount: 100000, monthly: 10000, start: 0, how: 'once', t: Object.assign({}, P.TAX, { cost: 0.001, cashRate: 0.05 }), meta: { C: { n: 'Late Co' } } });
+const cBuy = bLate.trades.find(x => x.side === 'BUY' && x.sym === 'C');
+check('backtest: a stock listed later is bought the day it trades; top-ups each month; costs; the cash earns', cBuy.day === bdays[10] && cBuy.why === 'Bought when it listed' && bLate.notes.some(x => /Late Co first traded/.test(x)) &&
+    bLate.deposits === 100000 + 13 * 10000 && bLate.costs > 0 && bLate.trades.filter(x => x.why === 'Top-up' && x.side === 'DEPOSIT').length === 13 && bLate.cash > 10000, [bLate.deposits, bLate.costs, bLate.cash, bLate.notes]);
+const up2 = Array.from({ length: 800 }, (_, i) => 100 + i / 4), days2 = Array.from({ length: 800 }, (_, i) => BD0 + i);
+const btT = P.backtest({ days: days2, px: { A: up2 }, bench: up2, w: { A: 1 }, amount: 1e6, start: 0, how: 'once', t: Object.assign({}, P.TAX, { cost: 0, cashRate: 0 }) });
+check('backtest: after tax if sold at the end — long-term above the exemption', near(btT.afterTax.tax, (btT.gain - 125000) * 0.125, 1e-3) && near(btT.afterTax.value, btT.value - btT.afterTax.tax, 1e-6), btT.afterTax);
+check('backtest: a window with nothing in it → null', P.backtest({ days: bdays, px: {}, bench: flat, w: {}, amount: 0, start: 5, end: 3 }) === null);
+// every start day
+const sc = P.startCurve({ days: days2, px: { A: up2 }, bench: up2, w: { A: 1 }, n: 12 });
+check('startCurve: in a market that only rises, buying once beats averaging from (almost) every start; Nifty the same as the stock', sc.rows.length > 100 && sc.stats.onceBeat > 0.95 && near(sc.rows[0].once, 300 / 100 - 1 + 0.75 / 100 * 0 , 0.01) && near(sc.rows[0].nifty, sc.rows[0].once, 1e-9) && sc.stats.onceUp === 1, sc.stats);
+const dn = Array.from({ length: 800 }, (_, i) => i < 400 ? 200 - i * 0.3 : 80 + (i - 400) * 0.05);
+const sc2 = P.startCurve({ days: days2, px: { A: dn }, bench: dn, w: { A: 1 }, n: 12 });
+check('startCurve: in a falling market averaging does better for the early starts', sc2.rows[0].avg > sc2.rows[0].once && sc2.stats.onceBeat < 0.9 && sc2.stats.worst.once < 0, [sc2.rows[0], sc2.stats.onceBeat]);
+
 console.log('\n' + (n - bad) + ' of ' + n + ' passed');
 process.exit(bad ? 1 : 0);

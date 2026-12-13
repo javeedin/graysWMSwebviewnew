@@ -599,8 +599,31 @@
             return fetchLong(sym, from).then(function () { persist(); L.ver++; return LH[sym].s; }, function () { return LH[sym] && LH[sym].s; });
         });
     }
+    /**
+     * Any stocks (and Nifty) back `years` years on one calendar — the long copy kept on this PC joined to the fresh two-year prices, read once
+     * when it does not reach back (4 at a time) → {days, bench, px {sym: [] aligned}, sec {key: [] the sector series}, fails [syms not read]}.
+     */
+    function longFor(syms, years) {
+        var from = needFrom(years), n = X.BENCH.s, list = E.uniq([n].concat(syms || []));
+        return (L.loading || load()).then(function () {
+            var miss = list.filter(function (s) { return needs(s, from, s !== n); }), fails = [];
+            return pool(miss, 4, function (s) { return fetchLong(s, from).then(null, function () { fails.push(s); }); }).then(function () {
+                if (miss.length) { persist(); L.ver++; }
+                var lb = LH[n], rb = ctx.H(n), days = X.mergeSeries(lb && lb.s, rb && rb.s).d;
+                function arr(sym) {
+                    var l = LH[sym], r = ctx.H(sym);
+                    var a = l && l.s ? X.alignTo(days, l.s) : null, b = r && r.s ? X.alignTo(days, r.s) : null;
+                    return a || b ? X.spliceArr(a, b) : null;
+                }
+                var px = {}, sec = {}, B = build();
+                (syms || []).forEach(function (s) { px[s] = arr(s); });
+                if (B && B.days.length === days.length) B.rows.forEach(function (r) { if (r.c) sec[r.sec.k] = r.c; });
+                return { days: days, bench: arr(n), px: px, sec: sec, fails: fails };
+            });
+        });
+    }
     window.ISXS = {
-        benchLong: benchLong,
+        benchLong: benchLong, longFor: longFor,
         init: init, seasonNow: seasonNow, ctlHtml: ctlHtml, wireCtl: wireCtl, paint: paint, exportExcel: exportExcel, seasonText: seasonText, detailHtml: detailHtml, wireDetail: wireDetail,
         state: function () { return { loaded: L.loaded, busy: !!L.busy, done: L.done, total: L.total, fails: L.fails, err: L.err, syms: Object.keys(LH).length, ver: L.ver, ss: ctx ? st() : null }; },
         _build: function () { return build(); }

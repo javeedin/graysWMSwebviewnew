@@ -1295,3 +1295,61 @@ tr.pl-rno td { color: #94a3b8; }
 .ph-dlgc { margin-bottom: 10px; }
 .ph-st td:first-child, .ph-btt td:first-child, .ph-st th:first-child { white-space: nowrap; }
 .ph-kv span:first-child { white-space: nowrap; }
+
+/* ── Buy & sell planner · backtest (is-plan-backtest.js) ── */
+.pl-tbt { margin-top: 18px; padding-top: 12px; border-top: 1px solid #e5e9f0; }
+.bt-h b i { color: #257de0; margin-right: 4px; }
+.bt-ctl { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
+.bt-ctl.b { align-items: flex-start; }
+.bt-lbl { font-size: 12px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: .03em; min-width: 72px; padding-top: 6px; }
+.bt-from button { white-space: nowrap; }
+.bt-date { font-size: 12.5px; color: #475569; display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 8px; border: 1px solid transparent; }
+.bt-date.on { border-color: #257de0; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.bt-date input { width: 150px; }
+.bt-ways { display: flex; flex-wrap: wrap; gap: 6px; }
+.bt-way { border: 1px solid #d5dce6; background: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; color: #334155; cursor: pointer; white-space: nowrap; }
+.bt-way.on { border-color: #1e293b; background: #1e293b; color: #fff; }
+.bt-way.on i { color: #fff !important; }
+.bt-set { flex: 1 1 100%; font-size: 12.5px; color: #334155; }
+.bt-set summary { cursor: pointer; color: #475569; font-weight: 600; margin-left: 84px; }
+.bt-setg { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0 84px; }
+.bt-setg label { line-height: 2; }
+.bt-setg select { padding: 2px 6px; height: auto; width: auto; display: inline-block; }
+.bt-setg i { width: 16px; }
+.bt-chk input { margin-right: 6px; }
+.bt-wait { padding: 18px 4px; }
+.bt-lead { font-size: 14px; line-height: 1.6; color: #1e293b; margin: 10px 0 12px; }
+.bt-lead b.up, .bt-cg.up, small.up, td.up { color: #047857; }
+.bt-lead b.down, .bt-cg.down, small.down, td.down { color: #b91c1c; }
+.bt-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.bt-card { position: relative; text-align: left; display: flex; flex-direction: column; gap: 3px; background: #fff; border: 1px solid #e2e8f0; border-top: 4px solid var(--c); border-radius: 10px; padding: 10px 12px; font: inherit; color: #334155; cursor: pointer; }
+.bt-card.ref { cursor: default; background: #f8fafc; }
+.bt-card.on { box-shadow: 0 0 0 2px var(--c); }
+.bt-card:not(.ref):hover { box-shadow: 0 4px 14px rgba(15,23,42,.10); }
+.bt-card.on:hover { box-shadow: 0 0 0 2px var(--c), 0 4px 14px rgba(15,23,42,.10); }
+.bt-cn { font-size: 12.5px; font-weight: 700; color: #334155; }
+.bt-cn i { color: var(--c); margin-right: 3px; }
+.bt-cv { font-size: 21px; color: #0f172a; }
+.bt-cg { font-size: 13px; font-weight: 700; }
+.bt-card small { font-size: 11.5px; color: #475569; line-height: 1.35; }
+.bt-best { position: absolute; top: 8px; right: 8px; background: #047857; color: #fff; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+.bt-hind { display: flex; gap: 10px; align-items: flex-start; background: #fffbeb; border: 1px solid #fde68a; color: #78350f; border-radius: 10px; padding: 9px 12px; margin: 12px 0 4px; font-size: 12.5px; line-height: 1.5; }
+.bt-hind i { margin-top: 3px; }
+.bt-sub { margin-top: 16px; }
+.bt-svg .bt-zero { stroke: #94a3b8; stroke-width: 1; }
+.bt-svg .bt-vl { stroke: #334155; stroke-width: 1.2; stroke-dasharray: 4 3; }
+.bt-lg { cursor: pointer; user-select: none; }
+.bt-lg.off { opacity: .4; text-decoration: line-through; }
+.bt-dot { display: inline-block; width: 9px !important; height: 9px !important; border-radius: 50% !important; margin-right: 5px; vertical-align: 0; }
+.bt-tipb { margin-top: 3px; color: #cbd5e1; font-size: 11.5px; }
+.bt-tbl td, .bt-tbl th { white-space: nowrap; }
+.bt-srow { cursor: pointer; }
+.bt-srow:hover td, .bt-srow.on td { background: #f1f5f9; }
+.bt-xrow > td { background: #f8fafc; padding: 10px 12px 12px; }
+.bt-stext { font-size: 13px; color: #334155; margin: 0 0 6px; line-height: 1.5; white-space: normal; }
+.bt-notes { margin-top: 8px; }
+.bt-cstat { font-size: 12.5px; color: #334155; line-height: 1.55; margin: 6px 0 0; }
+.bt-foot { font-size: 11.5px; margin-top: 12px; line-height: 1.5; }
+.pl-tip.bt-tip { width: auto; min-width: 200px; max-width: 420px; }
+.bt-tip div { white-space: nowrap; }
+.bt-tip .bt-tipb { white-space: normal; max-width: 360px; }

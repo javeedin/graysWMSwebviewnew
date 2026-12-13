@@ -892,6 +892,195 @@
         return out;
     }
 
+    // ─────────────── backtest: had you bought the plan on a past day ───────────────
+    var DAYMS_ = 86400000;
+    function dayText(d) { return new Date(d * DAYMS_).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); }
+    /** A day number + m calendar months (the last day of a shorter month when the day does not exist in it). */
+    function addMonths(day, m) {
+        var d = new Date(day * DAYMS_), y = d.getUTCFullYear(), mo = d.getUTCMonth() + m, dom = d.getUTCDate();
+        y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12;
+        var last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+        return Math.floor(Date.UTC(y, mo, Math.min(dom, last)) / DAYMS_) + (day - Math.floor(day));
+    }
+    /** The first index from `from` whose day is on or after `day` (−1 when none up to `end`). */
+    function idxOnOrAfter(days, day, from, end) { for (var i = from; i <= end; i++) if (days[i] >= day) return i; return -1; }
+    /** The money-weighted return a year (XIRR) of flows [{day, amount}] — money in < 0, the value at the end > 0; null when it cannot be solved. */
+    function xirr(flows) {
+        var f = (flows || []).filter(function (x) { return isNum(x.amount) && x.amount !== 0 && isNum(x.day); });
+        if (f.length < 2 || !f.some(function (x) { return x.amount > 0; }) || !f.some(function (x) { return x.amount < 0; })) return null;
+        var d0 = Math.min.apply(null, f.map(function (x) { return x.day; }));
+        if (Math.max.apply(null, f.map(function (x) { return x.day; })) - d0 < 1) return null;
+        function npv(r) { var s = 0; f.forEach(function (x) { s += x.amount / Math.pow(1 + r, (x.day - d0) / 365); }); return s; }
+        var lo = -0.9999, hi = 1, flo = npv(lo), fhi = npv(hi);
+        for (var g = 0; g < 40 && flo * fhi > 0; g++) { hi *= 2; fhi = npv(hi); }
+        if (!(flo * fhi <= 0)) return null;
+        for (var k = 0; k < 200 && hi - lo > 1e-10; k++) {
+            var mid = (lo + hi) / 2, fm = npv(mid);
+            if (flo * fm <= 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+        }
+        return (lo + hi) / 2;
+    }
+    /** Closes carried forward over the days a stock did not trade (none before its first close). */
+    function ffill(a) { var out = new Array(a.length), last = null; for (var i = 0; i < a.length; i++) { if (isNum(a[i]) && a[i] > 0) last = a[i]; out[i] = last; } return out; }
+    /** Growth index of a value path with money added on the way (time-weighted): its deepest fall from a high. */
+    function twrDD(path) {
+        var idx = 1, peak = 1, dd = 0, prev = null;
+        path.forEach(function (x) {
+            if (prev && prev.v > 0) { var base = prev.v + (x.dep - prev.dep); if (base > 0) idx *= x.v / base; }
+            prev = x; if (idx > peak) peak = idx; dd = Math.min(dd, idx / peak - 1);
+        });
+        return dd;
+    }
+    var BT_WHY = { once: 'Bought once', monthly: 'Monthly buy', dips: 'Bought more on a dip', first: 'First buy', rest: 'The rest put in', topup: 'Top-up', listed: 'Bought when it listed' };
+    /**
+     * Had you bought the plan's mix on a past day — and what it is worth at the end. o {days [], px {sym: [] closes aligned to days, null before it
+     * trades}, bench [] (Nifty, aligned), w {sym: share} (the rest stays cash), amount, monthly (a top-up each month, bought in the mix), start
+     * (index), end (index, the last by default), how once | monthly | dips, n (monthly: how many monthly buys, 0 = every month to the end),
+     * dip (dips: buy more when a stock closes this far below the price of its last buy, 0.1), first (dips: the share bought at the start, 0.5), more
+     * (dips: at most this many more buys a stock, 3), rest (dips: after this many months the money not used is put in, 0 = never),
+     * t {cost, cashRate, stcg, ltcg, exempt}, meta {sym: {n, k}}} →
+     * {how, trades, path [{i, day, v, dep, nifty, once}], value, deposits, gain, ret, xirr, maxDD, worst {day, gain}, best {day, gain},
+     *  nifty {value, gain, ret, xirr, maxDD} (each buy's money put in Nifty the same day), niftyOnce {value, gain, ret, xirr} (all the money in
+     *  Nifty the day it came in), costs, cash, unused (money never put in), afterTax {tax, sellCosts, value}, buys, stocks [{sym, n, k, buys, qty,
+     *  avg, cost, first {day, price}, last {day, price}, now, value, gain, ret, firstRet, avgCut}], done {k, of} (monthly), dipBuys, restAt (the day the
+     *  rest went in), waiting (dips: the rest not in yet), leftover (cash whole shares left over), notes []}.
+     * Whole shares bought at the day's close, costs on every buy, the money still waiting earns the cash rate.
+     */
+    function backtest(o) {
+        var t = o.t || TAX, days = o.days, N = days.length, s0 = Math.max(0, o.start | 0), e = o.end == null ? N - 1 : Math.min(N - 1, o.end), how = o.how || 'once';
+        var meta = o.meta || {}, syms = Object.keys(o.w || {}).filter(function (s) { return o.w[s] > 0 && o.px[s]; });
+        var px = {}; syms.forEach(function (s) { px[s] = o.px[s]; });
+        var B = ffill(o.bench || []), cashRate = isNum(t.cashRate) ? t.cashRate : TAX.cashRate, cr = isNum(t.cost) ? t.cost : TAX.cost;
+        var trades = [], flows = [], cash = 0, dep = 0, units = 0, unitsOnce = 0, qty = {}, paid = {}, nb = {}, first = {}, lastBuy = {}, last = {}, pend = {}, due = {}, costs = 0, path = [];
+        var reserve = {}, tranche = {}, left = {}, notes = [], restDone = false, waited = {};
+        syms.forEach(function (s) { qty[s] = 0; paid[s] = 0; nb[s] = 0; pend[s] = 0; });
+        if (!(s0 <= e) || !syms.length && !(o.amount > 0)) return null;
+        // the days money comes in and the monthly buys
+        var nMon = 0; while (addMonths(days[s0], nMon + 1) <= days[e]) nMon++;
+        var topIdx = {}; if (o.monthly > 0) for (var m = 1; m <= nMon; m++) { var ti = idxOnOrAfter(days, addMonths(days[s0], m), s0, e); if (ti >= 0) topIdx[ti] = (topIdx[ti] || 0) + 1; }
+        var nInst = how === 'monthly' ? (o.n > 0 ? o.n : nMon + 1) : 0, inst = nInst ? o.amount / nInst : 0, instIdx = {}, instDone = 0;
+        for (var k = 0; k < nInst; k++) { var ii = idxOnOrAfter(days, addMonths(days[s0], k), s0, e); if (ii >= 0) instIdx[ii] = (instIdx[ii] || 0) + 1; }
+        var dip = isNum(o.dip) ? o.dip : 0.1, firstShare = isNum(o.first) ? clamp(o.first, 0.05, 1) : 0.5, more = o.more > 0 ? o.more | 0 : 3, restDay = o.rest > 0 ? addMonths(days[s0], o.rest) : null;
+        function deposit(i, a, why) {
+            cash += a; dep += a; flows.push({ day: days[i], amount: -a });
+            if (B[i] > 0) unitsOnce += a / B[i];
+            trades.push({ day: days[i], side: 'DEPOSIT', amount: a, why: why });
+        }
+        // money set aside for a stock is bought on the day it is set aside (or its first day with a price); what whole shares leave over waits for the next buy
+        function inMix(a) { syms.forEach(function (s) { pend[s] += a * o.w[s]; due[s] = true; }); }
+        function buy(i, s, why) {
+            var p = px[s][i];
+            if (!due[s] || !(isNum(p) && p > 0)) return;
+            due[s] = false;
+            if (pend[s] <= 0) return;
+            var q = Math.floor(pend[s] / (p * (1 + cr)));
+            if (q < 1) return;
+            var c = round(q * p * cr, 2), out = q * p + c;
+            cash -= out; pend[s] -= out; costs += c; qty[s] += q; paid[s] += q * p; nb[s]++;
+            if (!first[s]) { first[s] = { day: days[i], price: p }; if (i > s0 && why !== BT_WHY.dips) waited[s] = days[i]; }
+            lastBuy[s] = { day: days[i], price: p };
+            if (B[i] > 0) units += out / B[i];
+            trades.push({ day: days[i], side: 'BUY', sym: s, n: (meta[s] || {}).n || s, k: (meta[s] || {}).k, qty: q, price: p, cost: c, why: why });
+        }
+        for (var i = s0; i <= e; i++) {
+            if (i > s0 && cash > 0) cash *= Math.pow(1 + cashRate, (days[i] - days[i - 1]) / 365);
+            syms.forEach(function (s) { var p = px[s][i]; if (isNum(p) && p > 0) last[s] = p; });
+            var why = BT_WHY.once;
+            if (i === s0) {
+                deposit(i, o.amount, 'Start');
+                if (how === 'once') inMix(o.amount);
+                else if (how === 'dips') syms.forEach(function (s) {
+                    var a = o.amount * o.w[s]; pend[s] += a * firstShare; due[s] = true; reserve[s] = a * (1 - firstShare); tranche[s] = reserve[s] / more; left[s] = more;
+                });
+                why = how === 'dips' ? BT_WHY.first : how === 'monthly' ? BT_WHY.monthly : BT_WHY.once;
+            }
+            if (topIdx[i]) { var ta = o.monthly * topIdx[i]; deposit(i, ta, 'Top-up'); inMix(ta); if (i !== s0) why = BT_WHY.topup; }
+            if (instIdx[i]) { inMix(inst * instIdx[i]); instDone += instIdx[i]; why = BT_WHY.monthly; }
+            if (how === 'dips' && i > s0) {
+                if (restDay != null && !restDone && days[i] >= restDay) {
+                    restDone = true; var any = false;
+                    syms.forEach(function (s) { if (reserve[s] > 0) { pend[s] += reserve[s]; reserve[s] = 0; due[s] = true; any = true; } });
+                    if (any) why = BT_WHY.rest;
+                }
+                syms.forEach(function (s) {
+                    if (!(reserve[s] > 0) || !(left[s] > 0) || !(qty[s] > 0) || !isNum(px[s][i])) return;
+                    if (px[s][i] <= lastBuy[s].price * (1 - dip)) {   // another `dip` below the last buy — not again at the same level
+                        var a = Math.min(reserve[s], tranche[s]); pend[s] += a; reserve[s] -= a; left[s]--; due[s] = true;
+                        var before = nb[s]; buy(i, s, BT_WHY.dips);
+                        if (nb[s] === before) { pend[s] -= a; reserve[s] += a; left[s]++; }   // not even one share — keep the money for the next dip
+                    }
+                });
+            }
+            syms.forEach(function (s) { buy(i, s, !first[s] && i !== s0 && how !== 'monthly' ? BT_WHY.listed : why); });
+            var v = cash; syms.forEach(function (s) { if (qty[s] > 0) v += qty[s] * last[s]; });
+            path.push({ i: i, day: days[i], v: v, dep: dep, nifty: cash + units * (B[i] || 0), once: unitsOnce * (B[i] || 0) });
+        }
+        var end = path[path.length - 1], value = end.v, gain = value - dep, endDay = days[e];
+        var worst = null, best = null;
+        path.forEach(function (x) { var g = x.v - x.dep; if (!worst || g < worst.gain) worst = { day: x.day, gain: g }; if (!best || g > best.gain) best = { day: x.day, gain: g }; });
+        function irr(v) { return xirr(flows.concat([{ day: endDay, amount: v }])); }
+        var sells = [], sellCosts = 0;
+        syms.forEach(function (s) { if (qty[s] > 0) { var c = round(qty[s] * last[s] * cr, 2); sellCosts += c; sells.push({ day: endDay, side: 'SELL', sym: s, qty: qty[s], price: last[s], cost: c }); } });
+        var tb = book(trades.concat(sells), t), unused = 0;
+        syms.forEach(function (s) { unused += (reserve[s] || 0); });
+        var stocks = syms.map(function (s) {
+            var q = qty[s], avg = q > 0 ? paid[s] / q : null, now = last[s] != null ? last[s] : null, m = meta[s] || {};
+            return { sym: s, n: m.n || s, k: m.k, w: o.w[s], buys: nb[s], qty: q, avg: avg, cost: paid[s], first: first[s] || null, last: lastBuy[s] || null, now: now,
+                value: q > 0 && now != null ? q * now : 0, gain: q > 0 && now != null ? q * (now - avg) : 0, ret: q > 0 && now != null ? now / avg - 1 : null,
+                firstRet: first[s] && now != null ? now / first[s].price - 1 : null, avgCut: first[s] && avg ? avg / first[s].price - 1 : null, waited: waited[s] || null };
+        });
+        syms.forEach(function (s) { if (!first[s]) notes.push(((meta[s] || {}).n || s) + ' had no price in this window — its money stayed in cash'); else if (waited[s] && how === 'once') notes.push(((meta[s] || {}).n || s) + ' first traded on ' + dayText(waited[s]) + ' — its money waited in cash until then'); });
+        if (how === 'monthly' && instDone < nInst) notes.push(instDone + ' of the ' + nInst + ' monthly buys fall in this window — the rest of the money is still in cash');
+        var waiting = how === 'dips' && unused > 1 && restDay != null && restDay > endDay, restAt = null, leftover = 0;
+        trades.forEach(function (x) { if (x.why === BT_WHY.rest && restAt == null) restAt = x.day; });
+        syms.forEach(function (s) { if (pend[s] > 0) leftover += pend[s]; });
+        if (how === 'dips' && unused > 1) notes.push(waiting ? inr(unused) + ' is still waiting in cash for a ' + pct(dip, 0) + ' fall below the last buy — what is left goes in on ' + dayText(restDay)
+            : inr(unused) + ' was never used — no stock fell ' + pct(dip, 0) + ' below its last buy often enough');
+        if (leftover > dep * 0.02) notes.push(inr(leftover) + ' waited in cash because whole shares did not fit the smaller buys — fewer stocks or bigger buys would use it');
+        return {
+            how: how, start: days[s0], end: endDay, trades: trades, path: path, value: value, deposits: dep, gain: gain, ret: dep > 0 ? gain / dep : null, xirr: irr(value),
+            maxDD: twrDD(path), worst: worst, best: best, costs: costs, cash: cash, unused: unused, buys: trades.filter(function (x) { return x.side === 'BUY'; }).length,
+            nifty: { value: end.nifty, gain: end.nifty - dep, ret: dep > 0 ? end.nifty / dep - 1 : null, xirr: irr(end.nifty), maxDD: twrDD(path.map(function (x) { return { v: x.nifty, dep: x.dep }; })) },
+            niftyOnce: { value: end.once, gain: end.once - dep, ret: dep > 0 ? end.once / dep - 1 : null, xirr: irr(end.once) },
+            afterTax: { tax: tb.stockTax, sellCosts: sellCosts, value: value - sellCosts - tb.stockTax },
+            stocks: stocks, done: how === 'monthly' ? { k: instDone, of: nInst } : null, notes: notes, waiting: waiting, restAt: restAt, leftover: leftover,
+            dipBuys: trades.filter(function (x) { return x.why === BT_WHY.dips; }).length
+        };
+    }
+    /**
+     * Had you started on any day: the return to `end` of the mix bought once and of the same money averaged over `n` monthly buys (every 21
+     * trading days), and Nifty's, for start days every `step` days — fractional shares, no costs, money not yet in stays cash at no return.
+     * o {days, px, bench, w, end, n (12), step (auto ~300 points)} → {rows [{i, day, once, avg, nifty, niftyAvg}], stats {n, onceBeat (share
+     * of starts where buying once did better), onceUp, avgUp, med {once, avg, nifty}, best, worst}}.
+     */
+    function startCurve(o) {
+        var days = o.days, e = o.end == null ? days.length - 1 : o.end, n = o.n > 0 ? o.n : 12, w = o.w || {};
+        var syms = Object.keys(w).filter(function (s) { return w[s] > 0 && o.px[s]; }), ff = {}, B = ffill(o.bench || []);
+        syms.forEach(function (s) { ff[s] = ffill(o.px[s]); });
+        var cashW = 1; syms.forEach(function (s) { cashW -= w[s]; }); cashW = Math.max(0, cashW);
+        var i0 = 0; while (i0 < e && !(B[i0] > 0)) i0++;
+        var step = o.step > 0 ? o.step : Math.max(1, Math.round((e - i0) / 300));
+        function grow(i) {   // what ₹1 put in the mix on day i is worth at the end
+            var v = cashW;
+            syms.forEach(function (s) { var a = ff[s][i], z = ff[s][e]; v += a > 0 && z > 0 ? w[s] * z / a : w[s]; });
+            return v;
+        }
+        var rows = [];
+        for (var i = i0; i <= e - 5; i += step) {
+            if (!(B[i] > 0)) continue;
+            var priced = cashW; syms.forEach(function (s) { if (ff[s][i] > 0) priced += w[s]; });
+            if (priced < 0.5) continue;
+            var a = 0, na = 0;
+            for (var m = 0; m < n; m++) { var j = i + m * 21; if (j > e) { a += 1 / n; na += 1 / n; continue; } a += grow(j) / n; na += (B[j] > 0 ? B[e] / B[j] : 1) / n; }
+            rows.push({ i: i, day: days[i], once: grow(i) - 1, avg: a - 1, nifty: B[e] / B[i] - 1, niftyAvg: na - 1 });
+        }
+        if (!rows.length) return { rows: rows, stats: null };
+        function med(k) { return quant(rows.map(function (r) { return r[k]; }).sort(function (x, y) { return x - y; }), 0.5); }
+        var beat = 0, up1 = 0, up2 = 0, best = rows[0], worst = rows[0];
+        rows.forEach(function (r) { if (r.once > r.avg) beat++; if (r.once > 0) up1++; if (r.avg > 0) up2++; if (r.once > best.once) best = r; if (r.once < worst.once) worst = r; });
+        return { rows: rows, stats: { n: rows.length, onceBeat: beat / rows.length, onceUp: up1 / rows.length, avgUp: up2 / rows.length, med: { once: med('once'), avg: med('avg'), nifty: med('nifty') }, best: best, worst: worst } };
+    }
+
     // ─────────────── tracking a saved plan ───────────────
     /** The band at a fractional month (linear between months). */
     function bandAt(bands, m) {
@@ -948,6 +1137,7 @@
         rng: rng, hash: hash, blocks: blocks, simulate: simulate, verdict: verdict, growthBridge: growthBridge, rollingCagr: rollingCagr, variants: variants,
         orders: orders, buySchedule: buySchedule, exitFor: exitFor, bandAt: bandAt, track: track, quant: quant, clamp: clamp,
         adjust: adjust, sectorLocks: sectorLocks, mixNotes: mixNotes, boosters: boosters, swapFor: swapFor, sectorStocks: sectorStocks,
-        fyOf: fyOf, book: book, bookValue: bookValue, buyTrades: buyTrades, drift: drift, rebalance: rebalance, replay: replay
+        fyOf: fyOf, book: book, bookValue: bookValue, buyTrades: buyTrades, drift: drift, rebalance: rebalance, replay: replay,
+        addMonths: addMonths, xirr: xirr, ffill: ffill, backtest: backtest, startCurve: startCurve
     };
 });

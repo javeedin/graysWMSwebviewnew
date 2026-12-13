@@ -533,11 +533,12 @@ var ISPL = (function () {
             '<div class="sx-card pl-boost"></div>' +
             '<div class="pl-row2 b"><div class="sx-card pl-what"></div><div class="sx-card pl-why"></div></div>' +
             '<div class="sx-card pl-sell"></div>' +
+            '<div class="sx-card pl-bt"></div>' +
             '<div class="sx-card pl-hedge"></div>' +
             '<div class="pl-aibox"></div>' +
             '<details class="sx-card pl-assume"><summary><b>How these numbers are made</b></summary><div class="pl-assumeb"></div></details>';
         out.querySelector('.pl-upd').onclick = function () { run(); };
-        paintHero(); paintFan(); paintHit(); paintAlloc(); paintBoost(); paintWhy(); paintWhatIf(); paintSell(); paintHedge(); paintAssume(); paintDirty();
+        paintHero(); paintFan(); paintHit(); paintAlloc(); paintBoost(); paintWhy(); paintWhatIf(); paintSell(); paintBt(); paintHedge(); paintAssume(); paintDirty();
         if (RES.D.key !== (data() || {}).key) paintStale();
     }
     function ringSvg(p, tone, size) {
@@ -792,6 +793,8 @@ var ISPL = (function () {
         var mstep = M <= 24 ? 6 : M <= 60 ? 12 : M <= 120 ? 24 : 36, xt = [];
         for (var mm = 0; mm <= M; mm += mstep) xt.push(mm);
         var hf = o.holdFor, H = sim.H;
+        // the "typical" label keeps 14 px from the goal's, on its own side of it
+        function labelY(yt, yg) { if (Math.abs(yt - yg) < 14) yt = yt <= yg ? yg - 14 : yg + 14; return Math.min(Hh - pb - 6, Math.max(pt + 8, yt)); }
         var svg = '<svg class="pl-fsvg" width="' + W + '" height="' + Hh + '" role="img" aria-label="Simulated value of the plan month by month">' +
             ticks.map(function (t) { return '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y(t) + '" y2="' + y(t) + '" class="gr"/><text x="' + (pl - 6) + '" y="' + y(t) + '" class="ax" text-anchor="end" dominant-baseline="central">' + esc(inr(t)) + '</text>'; }).join('') +
             xt.map(function (m) { return '<text x="' + x(m) + '" y="' + (Hh - 10) + '" class="ax" text-anchor="middle">' + esc(m ? monthDate(o.start, m) : o.label0 || 'Now') + '</text>'; }).join('') +
@@ -806,7 +809,7 @@ var ISPL = (function () {
             (o.actual && o.actual.length ? '<path d="' + o.actual.map(function (a, k) { return (k ? 'L' : 'M') + x(a.m).toFixed(1) + ',' + y(a.v).toFixed(1); }).join('') + '" class="act" stroke="' + ACT + '"/>' +
                 '<circle cx="' + x(o.actual[o.actual.length - 1].m) + '" cy="' + y(o.actual[o.actual.length - 1].v) + '" r="4.5" fill="' + ACT + '" stroke="#fff" stroke-width="2"/>' : '') +
             '<text x="' + (W - pr + 6) + '" y="' + y(goal(M)) + '" class="lb" fill="' + GOAL + '" dominant-baseline="central">goal ' + esc(inr(goal(M))) + '</text>' +
-            '<text x="' + (W - pr + 6) + '" y="' + Math.min(Hh - pb - 6, Math.max(pt + 8, y(b.p50[M]) + (Math.abs(y(b.p50[M]) - y(goal(M))) < 14 ? 14 : 0))) + '" class="lb" fill="' + MED + '" dominant-baseline="central">typical ' + esc(inr(b.p50[M])) + '</text>' +
+            '<text x="' + (W - pr + 6) + '" y="' + labelY(y(b.p50[M]), y(goal(M))) + '" class="lb" fill="' + MED + '" dominant-baseline="central">typical ' + esc(inr(b.p50[M])) + '</text>' +
             '<line class="cx" x1="0" x2="0" y1="' + pt + '" y2="' + (Hh - pb) + '" hidden/><rect class="hit" x="' + pl + '" y="' + pt + '" width="' + (W - pl - pr) + '" height="' + (Hh - pt - pb) + '" fill="transparent"/></svg><div class="pl-tip" hidden></div>';
         box.innerHTML = svg;
         var rect = box.querySelector('.hit'), cx = box.querySelector('.cx'), tip = box.querySelector('.pl-tip');
@@ -1123,6 +1126,15 @@ var ISPL = (function () {
                     '<td class="r">' + (ex.target ? X.num(ex.target) + ' <small class="muted">' + pct(ex.target / p.price - 1, 0) + '</small>' : '—') + '</td><td class="r">' + (ex.goalPrice ? X.num(ex.goalPrice) + ' <small class="muted">' + pct(ex.goalPrice / p.price - 1, 0) + '</small>' : '—') + '</td></tr>';
             }).join('') + '</tbody></table></div>';
     }
+    /** The backtest of the plan on the screen: its stocks in its mix, bought on a past day. */
+    function paintBt() {
+        var box = el && el.querySelector('.pl-bt');
+        if (!box || !RES || RES.empty) return;
+        if (!window.ISPB) { box.hidden = true; return; }
+        var mix = {}, meta = {};
+        RES.picks.forEach(function (p, k) { if (RES.alloc.w[k] > 0) { mix[p.sym] = RES.alloc.w[k]; meta[p.sym] = { n: p.n, k: p.k }; } });
+        try { ISPB.paint(box, { key: 'res', D: data() || RES.D, mix: mix, meta: meta, amount: RES.inp.amount, monthly: RES.inp.monthly, t: taxSet(), what: 'this plan' }); } catch (e) { box.innerHTML = '<p class="pl-bad">' + esc(e.message) + '</p>'; }
+    }
     function paintHedge() {
         var box = el && el.querySelector('.pl-hedge');
         if (!box || !RES || RES.empty) return;
@@ -1149,6 +1161,7 @@ var ISPL = (function () {
         var g = ISHE.signal({ state: m.state, breadth: m.breadth });
         return '\n\nHedge signal: ' + g.level.n + ' (' + g.score + '/100) — ' + g.level.t + ' Insurance ' + g.price.n + '; reasons: ' + g.reasons.filter(function (r) { return r.pts > 0; }).map(function (r) { return r.t; }).join('; ') + '.';
     }
+    function btLine() { var b = el && el.querySelector('.pl-bt'), t = window.ISPB && b ? ISPB.summaryLine(b) : ''; return t ? '\n\n' + t + ' (hindsight: the stocks were picked today)' : ''; }
     function planText() {
         if (!RES || RES.empty) return '';
         var i = RES.inp, s = RES.sim, hf = holdFor();
@@ -1158,7 +1171,7 @@ var ISPL = (function () {
             '- Typical growth ' + pct(rateTo(s.atH.p50), 1) + ' a year; typical value on the date ' + inr(s.atH.p50) + '; worst 1 in 20 ' + inr(s.atH.p5) + '; typical fall on the way ' + pct(s.dd.med, 0) + '\n\n' +
             '| Stock | Sector | Call | Share | Amount | Buy | Stop | Target |\n|---|---|---|---|---|---|---|---|\n' +
             RES.picks.map(function (p, k) { var o = RES.orders.rows.filter(function (r) { return r.sym === p.sym; })[0], ex = RES.exits[k]; return '| ' + p.n + ' (' + code(p.sym) + ') | ' + p.sn + ' | ' + p.call.n + ' ' + p.score + ' | ' + pct(RES.alloc.w[k], 1) + ' | ' + inr(i.amount * RES.alloc.w[k]) + ' | ' + (o ? o.qty + ' × ' + X.num(o.price) : '') + ' | ' + X.num(ex.stop) + ' | ' + (ex.target ? X.num(ex.target) : '—') + ' |'; }).join('\n') +
-            '\n\nCash: ' + inr(RES.orders.cash) + '.' + hedgeLine() + ' Information, not investment advice.';
+            '\n\nCash: ' + inr(RES.orders.cash) + '.' + hedgeLine() + btLine() + ' Information, not investment advice.';
     }
     function exportExcel() {
         if (!RES || RES.empty) return;
@@ -1650,6 +1663,7 @@ var ISPL = (function () {
             '<div class="pl-sigbox">' + (t.signals.length ? t.signals.map(function (s) { return '<div class="pl-sig t' + s.tone + '"><i class="fas ' + (SIG_IC[s.k] || 'fa-bell') + '"></i><span>' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>' + sigAction(pl, s) + '</div>'; }).join('') : '<div class="muted"><i class="fas fa-circle-check"></i> ' + (pl.status === 'CLOSED' ? 'Closed.' : 'No sell signals today.') + '</div>') + '</div>' +
             (bought && window.ISPH ? '<div class="pl-thedge"></div>' : '') +
             '<div class="pl-fanbox pl-tfan"></div><div class="pl-leg">' + legendHtml(true, pa.bench.length > 1) + '</div>' +
+            (window.ISPB ? '<div class="pl-tbt"></div>' : '') +
             '<div class="sx-h pl-sub2"><b>' + (bought ? 'Holdings' : 'The planned shares') + '</b></div>' +
             '<div class="sx-scroll"><table class="sx-rt pl-htbl"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">' + (bought ? 'Avg cost' : 'Planned at') + '</th><th class="r">Now</th><th class="r">Value</th><th class="r">' + (bought ? 'Share now / plan' : 'Share') + '</th><th class="r">Profit</th><th class="r">Stop</th><th class="r">Target</th><th>Call now</th><th></th></tr></thead><tbody>' + hrows + '</tbody>' +
             '<tfoot><tr><td colspan="4"><b>Cash</b></td><td class="r">' + esc(inr(bought ? t.book.cash : p.cash || 0)) + '</td><td colspan="6"></td></tr></tfoot></table></div>' +
@@ -1667,6 +1681,12 @@ var ISPL = (function () {
             '</div>';
         drawFan(box.querySelector('.pl-tfan'), sim, { amount: p.amount, monthly: p.monthly, target: p.goalAdd || p.target, start: p.start, holdFor: p.holdFor, actual: pa.actual, bench: pa.bench, label0: monthDate(p.start, 0) });
         box.querySelector('.pl-back').onclick = function (e) { e.preventDefault(); OPEN = null; paintSaved(); };
+        if (window.ISPB) {
+            var bmix = bought ? targetOf(p) : {}, bmeta = {};
+            if (!bought) p.holdings.forEach(function (h) { var w = mixOf(p)[h.sym] != null ? mixOf(p)[h.sym] : h.w; if (w > 0) bmix[h.sym] = w; });
+            Object.keys(bmix).forEach(function (s) { var m = metaOf(p, s); bmeta[s] = { n: m.n, k: m.k }; });
+            try { ISPB.paint(box.querySelector('.pl-tbt'), { key: 'plan:' + pl.id, D: data(), mix: bmix, meta: bmeta, amount: p.amount, monthly: p.monthly, t: taxSet(), what: 'this plan' + (bought ? '\'s mix' : '') }); } catch (e) { /* the backtest is optional */ }
+        }
         box.querySelector('.pl-again').onclick = function () { planAgain(pl); };
         function on(sel, fn) { var x = box.querySelector(sel); if (x) x.onclick = fn; }
         on('.pl-pb', function () { confirmBuy(pl, 'paper', false); });
