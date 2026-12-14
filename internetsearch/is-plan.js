@@ -1802,7 +1802,7 @@ var ISPL = (function () {
         var vn = vsNifty(t);
         var acts = bought ? (active ? '<button class="btn sm btn-primary pl-rb"><i class="fas fa-scale-balanced"></i> Rebalance</button><button class="btn sm pl-tu"><i class="fas fa-piggy-bank"></i> Add money</button><button class="btn sm pl-cl"><i class="fas fa-door-closed"></i> Sell all &amp; close</button>' : '')
             : '<button class="btn sm btn-primary pl-pb"><i class="fas fa-flask"></i> Paper buy now</button><button class="btn sm pl-rbuy"><i class="fas fa-indian-rupee-sign"></i> I bought them</button>';
-        var parts = trkParts(pl, t), tiles = parts.tiles, hrows = parts.hrows;
+        var parts = trkParts(pl, t), tiles = parts.tiles;
         var trades = bought ? p.trades.slice().reverse() : [];
         box.innerHTML = '<div class="sx-card pl-trk"><div class="sx-h"><a href="#" class="pl-back"><i class="fas fa-arrow-left"></i> My plans</a><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span>' +
             (window.ISLV && pl.status !== 'CLOSED' ? ISLV.controls('plan') : '') + '<span class="sp"></span>' + acts +
@@ -1812,14 +1812,12 @@ var ISPL = (function () {
                 (p.rev ? ' The mix was refreshed with new calls ' + p.rev + ' time' + (p.rev === 1 ? '' : 's') + '.' : '') + '</span></div>'
                 : '<div class="pl-lockbar open"><i class="fas fa-lock-open"></i><span>Not bought yet — this shows what the plan would be worth had you bought it on ' + esc(dayDate(p.start)) + '. <b>Paper buy now</b> tests it with paper money from today; <b>I bought them</b> records your real buy. Either one locks the plan.</span></div>') +
             '<div class="pl-tiles">' + tiles + '</div>' +
+            '<div class="pl-hold">' + holdHtml(pl, t, parts) + '</div>' +
             '<div class="pl-sigbox">' + (t.signals.length ? t.signals.map(function (s) { return '<div class="pl-sig t' + s.tone + '"><i class="fas ' + (SIG_IC[s.k] || 'fa-bell') + '"></i><span>' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>' + sigAction(pl, s) + '</div>'; }).join('') : '<div class="muted"><i class="fas fa-circle-check"></i> ' + (pl.status === 'CLOSED' ? 'Closed.' : 'No sell signals today.') + '</div>') + '</div>' +
             (window.ISBK && pl.status !== 'CLOSED' ? '<div class="pl-tacct"></div>' : '') +
             (bought && window.ISPH ? '<div class="pl-thedge"></div>' : '') +
             '<div class="pl-fanbox pl-tfan"></div><div class="pl-leg">' + legendHtml(true, pa.bench.length > 1) + '</div>' +
             (window.ISPB ? '<div class="pl-tbt"></div>' : '') +
-            '<div class="sx-h pl-sub2"><b>' + (bought ? 'Holdings' : 'The planned shares') + '</b></div>' +
-            '<div class="sx-scroll"><table class="sx-rt pl-htbl"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">' + (bought ? 'Avg cost' : 'Planned at') + '</th><th class="r">Now</th><th class="r">Value</th><th class="r">' + (bought ? 'Share now / plan' : 'Share') + '</th><th class="r">Profit</th><th class="r">Stop</th><th class="r">Target</th><th>Call now</th><th></th></tr></thead><tbody>' + hrows + '</tbody>' +
-            '<tfoot><tr><td colspan="4"><b>Cash</b></td><td class="r">' + esc(inr(bought ? t.book.cash : p.cash || 0)) + '</td><td colspan="6"></td></tr></tfoot></table></div>' +
             (bought ? '<details class="pl-trades" open><summary><b>Trades</b> <span class="muted">' + p.trades.length + ' · costs ' + esc(inr(t.book.costs, true)) + ' · booked ' + esc(inr(t.book.realized)) + '</span></summary><div class="sx-scroll"><table class="sx-rt pl-ttbl"><thead><tr><th>Date</th><th>Action</th><th>Stock</th><th class="r">Shares</th><th class="r">Price</th><th class="r">Value</th><th class="r">Costs</th><th>Why</th></tr></thead><tbody>' +
                 trades.slice(0, 60).map(function (x) {
                     var dep = x.side === 'DEPOSIT' || x.side === 'WITHDRAW', hg = x.side === 'HEDGE_OPEN' || x.side === 'HEDGE_CLOSE';
@@ -1844,6 +1842,7 @@ var ISPL = (function () {
         box.querySelector('.pl-again').onclick = function () { planAgain(pl); };
         if (window.ISBK && box.querySelector('.pl-tacct')) { try { ISBK.trackerPanel(box.querySelector('.pl-tacct'), pl, t); } catch (e) { /* the account panel is optional */ } }
         function on(sel, fn) { var x = box.querySelector(sel); if (x) x.onclick = fn; }
+        on('.pl-href', function () { refreshPrices(this); });
         on('.pl-pb', function () { confirmBuy(pl, 'paper', false); });
         on('.pl-rbuy', function () { confirmBuy(pl, 'real', false); });
         on('.pl-rb', function () { rebalanceDialog(pl); });
@@ -1870,13 +1869,15 @@ var ISPL = (function () {
             tile('Goal', inr(p.target) + ' profit', inr(Math.max(0, p.target - t.gain)) + ' to go', '', 'tk:goal', t.gain) +
             (bought ? tile('Mix gap', (t.drift.max * 100).toFixed(1) + ' points', 'largest gap from the plan\'s mix · rebalance at 5', t.drift.max >= 0.05 ? 'mid' : 'ok', 'tk:gap', -t.drift.max) +
                 tile('Tax on booked gains', inr(t.book.tax), 'estimate · ' + t.book.nSell + ' sale' + (t.book.nSell === 1 ? '' : 's') + ' so far', '') : '');
-        var hrows = '';
+        var hrows = '', tot = { val: 0, g: 0, n: 0, live: 0, cost: 0 };
+        function count(sym, val, g, cost) { tot.val += val || 0; if (g != null) { tot.g += g; tot.cost += cost || 0; } tot.n++; if (window.ISLV && ISLV.ltp(sym) != null) tot.live++; }
         if (bought) {
             var syms = Object.keys(t.book.pos).filter(function (s) { return t.book.pos[s].qty > 0; });
             Object.keys(t.target).forEach(function (s) { if (syms.indexOf(s) < 0) syms.push(s); });
             hrows = syms.map(function (s) {
                 var q = t.book.pos[s] || { qty: 0, avg: 0 }, m = metaOf(p, s), now = t.px[s], c = candOf(s), val = q.qty * (now != null ? now : q.avg), dr = t.drift.rows.filter(function (r) { return r.sym === s; })[0];
                 var g = q.qty && now != null ? q.qty * (now - q.avg) : null;
+                if (q.qty) count(s, val, g, q.qty * q.avg);
                 return '<tr class="' + (q.qty ? '' : 'pl-rno') + '"><td><b>' + esc(m.n) + '</b> <span class="muted">' + esc(code(s)) + '</span></td><td class="r">' + q.qty + '</td><td class="r">' + (q.qty ? X.num(q.avg) : '—') + '</td><td class="r"' + lvA('h:' + s + ':px', now) + '>' + (now != null ? X.num(now) + dayChip(s) : '—') + '</td>' +
                     '<td class="r"' + lvA('h:' + s + ':v', val) + '>' + esc(inr(val)) + '</td><td class="r"' + lvA('h:' + s + ':dr') + '>' + (dr ? pct(dr.now, 1) + ' <small class="muted">/ ' + pct(dr.target, 1) + '</small>' : '—') + '</td>' +
                     '<td class="r ' + (g == null ? '' : g >= 0 ? 'up' : 'down') + '"' + lvA('h:' + s + ':g', g) + '>' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / q.avg - 1, 1) + '</small>' : q.qty ? '—' : '<span class="muted">not held</span>') + '</td>' +
@@ -1886,12 +1887,59 @@ var ISPL = (function () {
         } else {
             hrows = p.holdings.map(function (h) {
                 var now = priceNow(h.sym), c = candOf(h.sym), g = now != null ? h.qty * (now - h.price) : null;
+                count(h.sym, now != null ? h.qty * now : 0, g, h.qty * h.price);
                 return '<tr><td><b>' + esc(h.n) + '</b> <span class="muted">' + esc(code(h.sym)) + '</span></td><td class="r">' + h.qty + '</td><td class="r">' + X.num(h.price) + '</td><td class="r"' + lvA('h:' + h.sym + ':px', now) + '>' + (now != null ? X.num(now) + dayChip(h.sym) : '—') + '</td>' +
                     '<td class="r"' + lvA('h:' + h.sym + ':v', now != null ? h.qty * now : null) + '>' + (now != null ? esc(inr(h.qty * now)) : '—') + '</td><td class="r">' + pct(h.w, 1) + '</td><td class="r ' + (g >= 0 ? 'up' : 'down') + '"' + lvA('h:' + h.sym + ':g', g) + '>' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / h.price - 1, 1) + '</small>' : '—') + '</td>' +
                     '<td class="r">' + (h.exit ? X.num(h.exit.stop) : '—') + '</td><td class="r">' + (h.exit && h.exit.target ? X.num(h.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td><td></td></tr>';
             }).join('');
         }
-        return { tiles: tiles, hrows: hrows };
+        return { tiles: tiles, hrows: hrows, tot: tot };
+    }
+    /**
+     * The holdings of an opened plan: a header (what is held, where the prices come from, Refresh prices) and the table.
+     * Values carry h: keys, so a live tick or Refresh changes them in place.
+     */
+    function holdHtml(pl, t, parts) {
+        var p = pl.p, bought = !!p.trades, tot = parts.tot, cash = bought ? t.book.cash : p.cash || 0, all = tot.val + cash;
+        var asof = holdAsOf(tot);
+        return '<div class="sx-h pl-hhead"><b>' + (bought ? 'Holdings' : 'The planned shares') + '</b>' +
+            '<span class="pl-hsum muted"' + lvA('h:sum', all) + '>' + tot.n + ' stock' + (tot.n === 1 ? '' : 's') + ' · ' + esc(inrL(tot.val)) + ' in shares + ' + esc(inr(cash, true)) + ' cash = <b>' + esc(inrL(all)) + '</b></span>' +
+            '<span class="sp"></span>' +
+            '<span class="pl-hasof ' + asof.k + '"' + lvA('h:asof') + ' title="' + esc(asof.tip) + '"><i class="lv-dot"></i>' + esc(asof.text) + '</span>' +
+            (window.ISLV && pl.status !== 'CLOSED' ? '<button class="btn sm pl-href" title="Read today\'s prices of these stocks now — from your trading account when one gives prices, else Yahoo Finance"><i class="fas fa-rotate"></i> Refresh prices</button>' : '') + '</div>' +
+            '<div class="sx-scroll"><table class="sx-rt pl-htbl"><thead><tr><th>Stock</th><th class="r">Shares</th><th class="r">' + (bought ? 'Avg cost' : 'Planned at') + '</th><th class="r">Now</th><th class="r">Value</th><th class="r">' + (bought ? 'Share now / plan' : 'Share') + '</th><th class="r">Profit</th><th class="r">Stop</th><th class="r">Target</th><th>Call now</th><th></th></tr></thead><tbody>' + parts.hrows + '</tbody>' +
+            '<tfoot><tr><td colspan="4"><b>Cash</b></td><td class="r">' + esc(inr(cash, true)) + '</td><td class="r">' + (all > 0 ? pct(cash / all, 1) : '') + '</td><td colspan="5"></td></tr>' +
+            '<tr class="pl-htot"><td colspan="4"><b>Total</b> <span class="muted">shares + cash</span></td><td class="r"' + lvA('h:tot', all) + '><b>' + esc(inrL(all)) + '</b></td><td class="r">100%</td>' +
+            '<td class="r ' + (tot.g >= 0 ? 'up' : 'down') + '"' + lvA('h:totg', tot.g) + '>' + (tot.cost > 0 ? esc(inr(tot.g, true)) + ' <small>' + pct(tot.g / tot.cost, 1) + '</small>' : '—') + '</td><td colspan="4"></td></tr></tfoot></table></div>';
+    }
+    /** Where the prices in the holdings come from: live (source, time, how many) or the last close. */
+    function holdAsOf(tot) {
+        var st = window.ISLV ? ISLV.state() : null, t = st && st.lastAt ? new Date(st.lastAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '';
+        if (tot.live && st) {
+            var src = st.kind === 'stream' ? (st.src || '') + ' stream' : st.src || '';
+            return { k: 'live', text: (tot.live < tot.n ? tot.live + ' of ' + tot.n + ' priced live' : 'Live prices') + (src ? ' · ' + src : '') + (t ? ' · ' + t : ''),
+                tip: (st.status && st.status.tip ? st.status.tip + '\n' : '') + (tot.live < tot.n ? 'The others show the last close.' : '') };
+        }
+        return { k: 'close', text: 'Last close · ' + dayDate(today()), tip: window.ISLV ? 'Press Refresh prices to read today\'s prices.' + (st && st.note ? '\n' + st.note : '') : '' };
+    }
+    /** Refresh prices (the holdings header): one read of every stock on screen, then the numbers change in place. */
+    function refreshPrices(btn) {
+        if (!window.ISLV || !btn || btn.disabled) return;
+        var ic = btn.querySelector('i');
+        btn.disabled = true; if (ic) ic.className = 'fas fa-rotate fa-spin';
+        var as = btn.parentNode && btn.parentNode.querySelector('.pl-hasof');
+        if (as) as.classList.add('busy');
+        function done() {
+            btn.disabled = false; if (ic) ic.className = 'fas fa-rotate';
+            if (as) as.classList.remove('busy');
+            var pl = SAVED.filter(function (x) { return x.id === OPEN; })[0];
+            if (!pl) return;
+            liveTick();
+            var st = ISLV.state(), tot = trkParts(pl, trackOf(pl)).tot;
+            if (!tot.live && !st.err && C.toast) C.toast('No live prices came back' + (st.note ? ' — ' + st.note : '') + '. The holdings show the last close.', 'warn');
+            else if (tot.live && C.toast) C.toast('Prices refreshed — ' + tot.live + ' of ' + tot.n + ' stock' + (tot.n === 1 ? '' : 's') + (st.src ? ' from ' + st.src : ''), 'ok');
+        }
+        ISLV.refresh().then(done, done);
     }
     /** A stock's change today under its price: ▲ 0.42% (live prices only). */
     function dayChip(sym) {
@@ -1930,9 +1978,9 @@ var ISPL = (function () {
         if (OPEN) {
             var pl = SAVED.filter(function (x) { return x.id === OPEN; })[0], trk = box.querySelector('.pl-trk');
             if (!pl || !trk) return;
-            var parts = trkParts(pl, trackOf(pl));
-            var okT = ISLV.morph(trk.querySelector('.pl-tiles'), parts.tiles, 'tk:'), body = trk.querySelector('.pl-htbl tbody');
-            var okH = !body || ISLV.morph(body, '<table><tbody>' + parts.hrows + '</tbody></table>', 'h:');
+            var t = trackOf(pl), parts = trkParts(pl, t), hold = trk.querySelector('.pl-hold');
+            var okT = ISLV.morph(trk.querySelector('.pl-tiles'), parts.tiles, 'tk:');
+            var okH = !hold || ISLV.morph(hold, holdHtml(pl, t, parts), 'h:');
             if (!okT || !okH) paintSaved();
             return;
         }

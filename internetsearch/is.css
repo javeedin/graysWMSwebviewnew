@@ -1514,3 +1514,15 @@ select.bk-ot { width: auto; min-width: 250px; } .pl-rth select.bk-at { width: au
 .lv-how { margin-top: 12px; border: 1px solid var(--is-b); border-radius: 10px; padding: 8px 12px; background: #fbfcfe; }
 .lv-how ul { margin: 8px 0 2px 18px; padding: 0; } .lv-how li { margin: 4px 0; line-height: 1.45; }
 .lv-now { margin-top: 10px; }
+
+/* Holdings of an opened plan: right under the tiles, with Refresh prices */
+.pl-hold { margin: 12px 0 6px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 8px 12px 4px; background: #fff; }
+.pl-hhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 0 6px; }
+.pl-hhead > b { font-size: 15px; }
+.pl-hsum { font-size: 12.5px; }
+.pl-hasof { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 700; white-space: nowrap; background: #f8fafc; color: #64748b; }
+.pl-hasof .lv-dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; flex: none; }
+.pl-hasof.live { background: #ecfdf5; color: #065f46; } .pl-hasof.live .lv-dot { background: #10b981; animation: lvPulse 1.6s infinite; }
+.pl-hasof.busy .lv-dot { background: #3b82f6; animation: lvPulse .8s infinite; }
+.pl-htbl tr.pl-htot td { border-top: 1px solid #e2e8f0; font-weight: 700; }
+.pl-htbl tfoot tr + tr.pl-htot td { border-top: 1px solid #e2e8f0; }
