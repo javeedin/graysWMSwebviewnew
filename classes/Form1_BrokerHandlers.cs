@@ -35,6 +35,7 @@ namespace WMSApp
     ///   brokerRead          {id, what profile | holdings | positions | funds} → {ok, data (the broker's answer), ms} | {ok:false, expired, error}
     ///   brokerLog           the last 80 calls (what, path, status, ms) - no keys, no answers
     ///   brokerBasket        {id, orders [{code, side, qty, price, type}]} - Zerodha only: Kite's basket page with these orders, in a window of this app
+    ///   brokerQuotes / brokerLiveStart / brokerLiveTicks / brokerLiveStop - live prices of the account (Form1_BrokerLive.cs)
     /// Hosts are fixed here (the page names only the account and what to read). Audited (source INTERNETSEARCH), never a secret.
     /// </summary>
     public partial class Form1
@@ -108,8 +109,12 @@ namespace WMSApp
                     case "brokerSignInState": data = BrokerSignInState(); break;
                     case "brokerSignOut": data = await BrokerSignOutAsync(root, user); break;
                     case "brokerRead": data = await BrokerReadAsync(WebStr(root, "id"), WebStr(root, "what") ?? "holdings"); break;
-                    case "brokerLog": lock (_bkLock) data = new { ok = true, calls = _bkLog.ToList() }; break;
+                    case "brokerLog": lock (_bkLock) data = new { ok = true, calls = _bkLog.ToList(), quotes = BkQuoteStatsView() }; break;
                     case "brokerBasket": data = BrokerBasket(root, user); break;
+                    case "brokerQuotes": data = await BrokerQuotesAsync(root); break;
+                    case "brokerLiveStart": data = await BrokerLiveStartAsync(root); break;
+                    case "brokerLiveTicks": data = BrokerLiveTicks(root); break;
+                    case "brokerLiveStop": data = BrokerLiveStop(root); break;
                     default: data = new { ok = false, error = "Unknown trading-account action " + action }; break;
                 }
             }
@@ -222,6 +227,7 @@ namespace WMSApp
                 ((JsonObject)all["accounts"]).Remove(id);
                 WebApiWriteJson(BrokerFile(), all);
             }
+            BkStopFeed(id);
             AiControl.Audit(new AiControl.AuditEvent { User = user, Source = "INTERNETSEARCH", Action = "broker_delete", Target = name });
             return new { ok = true };
         }
@@ -402,7 +408,7 @@ namespace WMSApp
             if (q.TryGetValue("status", out var stat) && stat.Length > 0 && !stat.Equals("success", StringComparison.OrdinalIgnoreCase) && broker == "zerodha")
                 return new { ok = false, error = "Kite says the login did not succeed (" + stat + ")." };
             var sw = Stopwatch.StartNew();
-            string token = null, token2 = null, uid = null, uname = null, err = null; DateTime exp;
+            string token = null, token2 = null, token3 = null, uid = null, uname = null, err = null; DateTime exp;
             try
             {
                 switch (broker)
@@ -457,7 +463,7 @@ namespace WMSApp
                         }
                     case "angel":
                         {
-                            token = BkGet(q, "auth_token"); token2 = BkGet(q, "refresh_token");
+                            token = BkGet(q, "auth_token"); token2 = BkGet(q, "refresh_token"); token3 = BkGet(q, "feed_token");
                             if (string.IsNullOrEmpty(token)) err = "Angel One came back without auth_token.";
                             exp = BkJwtExp(token) ?? DateTime.UtcNow.AddHours(24);
                             break;
@@ -480,6 +486,7 @@ namespace WMSApp
                 {
                     a["token"] = WebApiProtect(token);
                     if (token2 != null) a["token2"] = WebApiProtect(token2); else a.Remove("token2");
+                    if (token3 != null) a["feedToken"] = WebApiProtect(token3); else a.Remove("feedToken");
                     a["expiresAt"] = exp.ToString("o");
                     a["signedInAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
                     if (!string.IsNullOrEmpty(uid)) a["userId"] = uid;
@@ -501,9 +508,10 @@ namespace WMSApp
                 var a = BrokerAcct(all, id);
                 if (a == null) return new { ok = false, error = "No such account." };
                 broker = BkS(a, "broker"); key = BkSecret(a, "apiKey"); tok = BkSecret(a, "token");
-                a.Remove("token"); a.Remove("token2"); a.Remove("expiresAt");
+                a.Remove("token"); a.Remove("token2"); a.Remove("feedToken"); a.Remove("expiresAt");
                 WebApiWriteJson(BrokerFile(), all);
             }
+            BkStopFeed(id);
             try
             {
                 if (!string.IsNullOrEmpty(tok) && broker == "zerodha")
@@ -630,8 +638,9 @@ namespace WMSApp
             {
                 var all = BrokerAll();
                 var a = BrokerAcct(all, id);
-                if (a != null) { a.Remove("token"); a.Remove("token2"); a.Remove("expiresAt"); a["lastError"] = DateTime.Now.ToString("HH:mm") + " · session ended"; WebApiWriteJson(BrokerFile(), all); }
+                if (a != null) { a.Remove("token"); a.Remove("token2"); a.Remove("feedToken"); a.Remove("expiresAt"); a["lastError"] = DateTime.Now.ToString("HH:mm") + " · session ended"; WebApiWriteJson(BrokerFile(), all); }
             }
+            BkStopFeed(id);
             return new { ok = false, expired = true, error = "The session has ended — sign in again." + (string.IsNullOrEmpty(err) ? "" : " (" + err + ")") };
         }
         private object BkFail(string id, string err, int status) { BkSetError(id, err); return new { ok = false, status, error = err }; }
@@ -652,7 +661,7 @@ namespace WMSApp
             }
         }
 
-        private static async Task<(int status, JsonNode node, string text)> BkSendAsync(HttpRequestMessage req, string id, string broker, string what, string path)
+        private static async Task<(int status, JsonNode node, string text)> BkSendAsync(HttpRequestMessage req, string id, string broker, string what, string path, bool quiet = false)
         {
             var sw = Stopwatch.StartNew();
             int status = 0; string text = null, err = null; JsonNode node = null; long bytes = 0;
@@ -670,7 +679,7 @@ namespace WMSApp
             catch (Exception ex) { err = ex.Message; throw; }
             finally
             {
-                lock (_bkLock)
+                if (!quiet || err != null || status >= 400) lock (_bkLock)
                 {
                     _bkLog.AddFirst(new { at = DateTime.Now.ToString("HH:mm:ss"), id, broker, what, method = req.Method.Method, host = req.RequestUri?.Host, path, status, ms = sw.ElapsedMilliseconds, bytes, error = err });
                     while (_bkLog.Count > 80) _bkLog.RemoveLast();

@@ -73,7 +73,7 @@
      */
     var BROKERS = [
         {
-            k: 'zerodha', n: 'Zerodha', api: 'Kite Connect', ab: 'Z', color: '#387ed1', how: 'oauth', orders: 'basket',
+            k: 'zerodha', n: 'Zerodha', api: 'Kite Connect', ab: 'Z', color: '#387ed1', how: 'oauth', live: { rest: true, stream: true, note: 'Live prices need the Kite Connect plan (₹500 a month) — the free Personal plan has none, then Yahoo is used.' }, orders: 'basket',
             portal: 'https://developers.kite.trade/apps', docs: 'https://kite.trade/docs/connect/v3/',
             cost: 'Personal plan free — holdings, positions, funds and orders, all the planner needs. The Connect plan (₹500 a month) adds live market data.',
             life: 'The session ends at 6:00 AM every day — press Sign in once a day.',
@@ -88,7 +88,7 @@
             note: 'Orders: the planner can send a buy / rebalance list to Kite as a basket — you review and place each order in Kite yourself.'
         },
         {
-            k: 'icici', n: 'ICICI Direct', api: 'Breeze API', ab: 'i', color: '#ae282e', how: 'oauth',
+            k: 'icici', n: 'ICICI Direct', api: 'Breeze API', ab: 'i', color: '#ae282e', how: 'oauth', live: { rest: false, stream: false, note: 'Breeze gives one stock per call — live prices come from Yahoo.' },
             portal: 'https://api.icicidirect.com/apiuser/home', docs: 'https://api.icicidirect.com/breezeapi/documents/index.html',
             cost: 'Free.',
             life: 'The session lasts until midnight (or 24 hours) — sign in once a day.',
@@ -104,7 +104,7 @@
             note: 'ICICI names stocks with its own short codes (RELIND for Reliance): the planner matches them to NSE symbols by ISIN.'
         },
         {
-            k: 'upstox', n: 'Upstox', api: 'Upstox API', ab: 'U', color: '#5a2d82', how: 'oauth',
+            k: 'upstox', n: 'Upstox', api: 'Upstox API', ab: 'U', color: '#5a2d82', how: 'oauth', live: { rest: true, stream: true, note: 'Live prices are free with the Upstox API (quotes and the market-data stream).' },
             portal: 'https://account.upstox.com/developer/apps', docs: 'https://upstox.com/developer/api-documentation/',
             cost: 'Free.',
             life: 'The session ends at 3:30 AM every day — sign in once a day.',
@@ -117,7 +117,7 @@
             ]
         },
         {
-            k: 'fyers', n: 'FYERS', api: 'FYERS API v3', ab: 'F', color: '#1b4fd6', how: 'oauth',
+            k: 'fyers', n: 'FYERS', api: 'FYERS API v3', ab: 'F', color: '#1b4fd6', how: 'oauth', live: { rest: true, stream: false, note: 'Live prices are free with the FYERS API — quotes every second (no stream here).' },
             portal: 'https://myapi.fyers.in/dashboard', docs: 'https://myapi.fyers.in/docsv3',
             cost: 'Free.',
             life: 'The session ends early every morning — sign in once a day.',
@@ -130,7 +130,7 @@
             ]
         },
         {
-            k: 'angel', n: 'Angel One', api: 'SmartAPI', ab: 'A', color: '#f05a28', how: 'oauth',
+            k: 'angel', n: 'Angel One', api: 'SmartAPI', ab: 'A', color: '#f05a28', how: 'oauth', live: { rest: true, stream: true, note: 'Live prices are free with SmartAPI (quotes and SmartStream).' },
             portal: 'https://smartapi.angelbroking.com/create', docs: 'https://smartapi.angelbroking.com/docs',
             cost: 'Free.',
             life: 'The session lasts about a day — sign in once a day.',
@@ -143,7 +143,7 @@
             ]
         },
         {
-            k: 'dhan', n: 'Dhan', api: 'DhanHQ API', ab: 'D', color: '#00a86b', how: 'token',
+            k: 'dhan', n: 'Dhan', api: 'DhanHQ API', ab: 'D', color: '#00a86b', how: 'token', live: { rest: true, stream: true, note: 'Live prices need Dhan\'s Data API (a paid add-on) — without it Yahoo is used.' },
             portal: 'https://web.dhan.co', docs: 'https://dhanhq.co/docs/v2/',
             cost: 'Free for holdings, positions, funds and orders.',
             life: 'An access token made on Dhan web lasts 24 hours — paste a new one when it ends.',

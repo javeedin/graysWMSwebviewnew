@@ -30,7 +30,24 @@ var ISBK = (function () {
     function tone(v) { return v == null || Math.abs(v) < 0.5 ? '' : v >= 0 ? 'up' : 'down'; }
 
     // ─────────────── loading ───────────────
-    function init(api) { API = api; load(); }
+    function init(api) { API = api; load(); if (window.ISLV) { ISLV.watch('accounts', liveSyms); ISLV.on(liveTick); } }
+    /** Live prices (is-live.js): the stocks held, while this page is on screen; each tick changes the numbers in place. */
+    function liveSyms() {
+        if (!el || el.offsetParent === null || !ST.loaded) return [];
+        var s = {};
+        Object.keys(ST.hold).forEach(function (k) { ST.hold[k].rows.forEach(function (r) { if (r.sym) s[r.sym] = 1; }); });
+        var out = Object.keys(s);
+        if (out.length) out.push('^NSEI');
+        return out;
+    }
+    function liveTick() {
+        if (!el || el.offsetParent === null || !ST.loaded) return;
+        refreshPrices();
+        var root = el.querySelector('.bk');
+        if (!root || !ISLV.morph(root, pageHtml(), 'bk:')) { paint(); return; }
+        var hc = el.querySelector('.bk-holdc');
+        if (hc && !ISLV.morph(hc, holdModel().html, 'bh:')) paintHold();
+    }
     function hostOk() { return ST.caps && ST.caps.broker; }
     function load(force) {
         if (loadP && !force) return loadP;
@@ -86,6 +103,9 @@ var ISBK = (function () {
     // ─────────────── holdings ───────────────
     function priceFill(rows) {
         rows.forEach(function (r) {
+            var lv = r.sym && window.ISLV ? ISLV.ltp(r.sym) : null;
+            if (lv != null) { if (r.ltpFrom !== 'live') r.ltpBroker = r.ltp; r.ltp = lv; r.ltpFrom = 'live'; }
+            else if (r.ltpFrom === 'live') { r.ltp = r.ltpBroker != null ? r.ltpBroker : null; r.ltpFrom = null; }
             if (r.ltp == null && r.sym && API) { var p = API.priceNow(r.sym); if (p != null) { r.ltp = p; r.ltpFrom = 'nse'; } }
             r.value = r.qty * (r.ltp != null ? r.ltp : r.avg != null ? r.avg : 0);
             if (r.ltp != null && r.avg != null) r.pnl = r.qty * (r.ltp - r.avg);
@@ -214,6 +234,11 @@ var ISBK = (function () {
         if (box) el = box;
         if (!el) return;
         if (!ST.loaded) { el.innerHTML = '<div class="sx-card"><i class="fas fa-circle-notch fa-spin"></i> Reading your trading accounts…</div>'; load(); return; }
+        el.innerHTML = pageHtml();
+        wirePage();
+    }
+    /** The accounts page (hero tiles, account cards, an empty holdings card) — values with data-lv keys "bk:…" for live ticks. */
+    function pageHtml() {
         var all = list(), tot = { value: 0, inv: 0, pnl: 0, cash: 0, n: 0, cashN: 0 }, cov = { inPlans: 0, followed: 0, n: 0 };
         all.forEach(function (a) {
             var h = hold(a.id); if (!h) return;
@@ -221,15 +246,17 @@ var ISBK = (function () {
             if (h.funds && h.funds.avail != null) { tot.cash += h.funds.avail; tot.cashN++; }
         });
         tot.pnl = tot.value - tot.inv;
-        el.innerHTML = '<div class="bk">' +
+        return '<div class="bk">' +
             '<div class="sx-card bk-hero"><div class="bk-hh"><div><h3><i class="fas fa-building-columns"></i> Trading accounts</h3>' +
             '<p>Connect your demat / trading account and the planner shows your <b>real holdings</b> next to your plans: which plan holds what, today\'s call for each stock, what differs from the plan — record it in one click — and buy lists you send to your broker. <b>Read-only:</b> it reads holdings, positions and funds; it never places an order through the API.</p></div>' +
             '<div class="bk-hb"><button class="btn btn-primary bk-add"><i class="fas fa-plus"></i> Add a trading account</button>' +
             (all.some(function (a) { return a.how !== 'file'; }) ? '<button class="btn bk-readall"><i class="fas fa-rotate"></i> Read all</button>' : '') +
             '<button class="btn bk-log" title="Every call to a broker: what, when, the answer\'s status"><i class="fas fa-code"></i> API log</button></div></div>' +
+            (window.ISLV && all.some(function (a) { return hold(a.id); }) ? '<div class="bk-live">' + ISLV.controls('accts') + '</div>' : '') +
             (ST.why ? '<div class="bk-why"><i class="fas fa-circle-info"></i> ' + esc(ST.why) + '</div>' : '') +
-            (tot.n ? '<div class="bk-tot">' + tileT('Holdings', inr(tot.value), tot.n + ' stock' + (tot.n === 1 ? '' : 's') + ' in ' + all.filter(function (a) { return hold(a.id); }).length + ' account' + (all.length === 1 ? '' : 's')) +
-                tileT('Profit on them', inr(tot.pnl), tot.inv ? pct(tot.pnl / tot.inv, 1) + ' on ' + inr(tot.inv) + ' paid' : '', tone(tot.pnl)) +
+            (tot.n ? '<div class="bk-tot">' + tileT('Holdings', inrL(tot.value), tot.n + ' stock' + (tot.n === 1 ? '' : 's') + ' in ' + all.filter(function (a) { return hold(a.id); }).length + ' account' + (all.length === 1 ? '' : 's'), '', 'bk:tv', tot.value) +
+                tileT('Profit on them', inrL(tot.pnl), tot.inv ? pct(tot.pnl / tot.inv, 1) + ' on ' + inr(tot.inv) + ' paid' : '', tone(tot.pnl), 'bk:tp', tot.pnl) +
+                (dayAll(all) ? tileT('Today', (dayAll(all).amt >= 0 ? '+' : '') + inr(dayAll(all).amt, true), (dayAll(all).pct >= 0 ? '+' : '') + (dayAll(all).pct * 100).toFixed(2) + '% since yesterday\'s close', tone(dayAll(all).amt), 'bk:td', dayAll(all).amt) : '') +
                 (tot.cashN ? tileT('Cash to invest', inr(tot.cash), 'available in the accounts read') : '') +
                 tileT('In your plans', cov.inPlans + ' of ' + cov.n, 'stocks held that a saved plan holds too') +
                 tileT('Followed by the planner', cov.followed + ' of ' + cov.n, cov.followed < cov.n ? 'the rest can be followed — see below' : 'every stock has a call today') + '</div>' : '') +
@@ -242,6 +269,8 @@ var ISBK = (function () {
             '<li>The last holdings read are kept on this PC (encrypted DuckDB) so the page opens with them; read again any time.</li>' +
             '<li>Orders are never placed by the app: a buy or rebalance list goes to Kite as a basket that you check and place yourself, or is copied for your broker.</li></ul></div>' +
             '</div>';
+    }
+    function wirePage() {
         el.querySelector('.bk-add').onclick = addDialog;
         el.querySelector('.bk-add2').onclick = addDialog;
         el.querySelector('.bk-log').onclick = logDialog;
@@ -256,9 +285,20 @@ var ISBK = (function () {
             };
         });
         wireOpenPlan(el);
+        if (window.ISLV) ISLV.wire(el);
         if (el.querySelector('.bk-holdc')) paintHold();
     }
-    function tileT(k, v, s, cls) { return '<div class="bk-t"><span>' + esc(k) + '</span><b class="' + (cls || '') + '">' + esc(v) + '</b><small>' + esc(s || '') + '</small></div>'; }
+    function lvA(key, n) { return window.ISLV ? ISLV.attr(key, n) : ''; }
+    /** Rupees in full while prices are live (every tick shows), compact otherwise. */
+    function inrL(v) { return window.ISLV && ISLV.has() ? inr(v, true) : inr(v); }
+    function tileT(k, v, s, cls, key, n) { return '<div class="bk-t"' + (key ? lvA(key, n) : '') + '><span>' + esc(k) + '</span><b class="' + (cls || '') + '">' + esc(v) + '</b><small>' + esc(s || '') + '</small></div>'; }
+    /** Today's change of every holding priced live (null without live prices). */
+    function dayAll(all) {
+        if (!window.ISLV) return null;
+        var pos = [];
+        all.forEach(function (a) { var h = hold(a.id); if (h) h.rows.forEach(function (r) { if (r.sym) pos.push({ sym: r.sym, qty: r.qty }); }); });
+        return ISLV.day(pos);
+    }
     function acctCard(a) {
         var st = state(a), h = hold(a.id), busy = !!ST.busy[a.id], id = esc(a.id), plans = API ? API.saved().filter(function (pl) { return pl.p.acct && pl.p.acct.id === a.id; }) : [];
         var v = h ? h.rows.reduce(function (s, r) { return s + (r.value || 0); }, 0) : 0, inv = h ? h.rows.reduce(function (s, r) { return s + (r.avg != null ? r.qty * r.avg : 0); }, 0) : 0;
@@ -267,8 +307,8 @@ var ISBK = (function () {
                 : '<button class="btn sm btn-primary" data-k="read" data-id="' + id + '"' + (busy ? ' disabled' : '') + '><i class="fas ' + (busy ? 'fa-circle-notch fa-spin' : 'fa-rotate') + '"></i> ' + (busy ? 'Reading…' : 'Read now') + '</button>';
         return '<div class="sx-card bk-card" data-acct-card="' + id + '"><div class="bk-ch">' + logo(a.def) + '<div class="bk-cn"><b>' + esc(a.label) + '</b><small>' + esc(a.def.n + ' · ' + a.def.api + (a.clientId ? ' · ' + B.mask(a.clientId) : '') + (a.userName ? ' · ' + a.userName : '')) + '</small></div>' +
             '<span class="bk-st k-' + st.k + '"><span class="bk-dot k-' + st.k + '"></span>' + esc(st.text) + '</span></div>' +
-            (h ? '<div class="bk-cv"><div><span>Holdings</span><b>' + esc(inr(v)) + '</b><small>' + h.rows.length + ' stock' + (h.rows.length === 1 ? '' : 's') + '</small></div>' +
-                '<div><span>Profit</span><b class="' + tone(v - inv) + '">' + esc(inr(v - inv)) + '</b><small>' + (inv ? pct((v - inv) / inv, 1) : '') + '</small></div>' +
+            (h ? '<div class="bk-cv"><div><span>Holdings</span><b' + lvA('bk:' + a.id + ':v', v) + '>' + esc(inrL(v)) + '</b><small>' + h.rows.length + ' stock' + (h.rows.length === 1 ? '' : 's') + '</small></div>' +
+                '<div><span>Profit</span><b class="' + tone(v - inv) + '"' + lvA('bk:' + a.id + ':p', v - inv) + '>' + esc(inrL(v - inv)) + '</b><small' + lvA('bk:' + a.id + ':pp') + '>' + (inv ? pct((v - inv) / inv, 1) : '') + '</small></div>' +
                 '<div><span>Cash</span><b>' + (h.funds && h.funds.avail != null ? esc(inr(h.funds.avail)) : '—') + '</b><small>' + (a.how === 'file' ? 'not in a file' : 'available') + '</small></div></div>'
                 : '<div class="muted bk-cempty">' + (a.how === 'file' ? 'Import the holdings file to see them here.' : st.k === 'off' ? 'Sign in to read your holdings.' : 'Not read yet.') + '</div>') +
             '<div class="bk-cm muted">' + (h ? (a.how === 'file' ? 'File ' + esc(h.file || '') + ' · imported ' : 'Read ') + esc(ago(h.at)) : '') +
@@ -282,6 +322,12 @@ var ISBK = (function () {
     function paintHold() {
         var box = el && el.querySelector('.bk-holdc');
         if (!box) return;
+        var M = holdModel(), shown = M.shown, nf = M.nf;
+        box.innerHTML = M.html;
+        wireHold(box, shown, nf);
+    }
+    /** The holdings card: rows of the chosen account(s), filtered and sorted; price / value / profit cells keyed "bh:…" for live ticks. */
+    function holdModel() {
         var all = list().filter(function (a) { return hold(a.id); });
         if (ST.sel !== 'all' && !hold(ST.sel)) ST.sel = 'all';
         var rows = [];
@@ -295,7 +341,9 @@ var ISBK = (function () {
         shown.sort(function (a, b) { var x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * ST.dir; });
         var nf = rows.filter(function (r) { return !r.cand; }), unk = rows.filter(function (r) { return !r.sym; });
         function th(k, n, cls) { var on = ST.sort === k; return '<th class="' + (cls || '') + (on ? ' on' : '') + '" data-hs="' + k + '">' + n + (on ? ' <i class="fas fa-caret-' + (ST.dir > 0 ? 'up' : 'down') + '"></i>' : '') + '</th>'; }
-        box.innerHTML = '<div class="sx-h"><b>Holdings</b><div class="bk-sel">' + (all.length > 1 ? '<button class="pl-chip' + (ST.sel === 'all' ? ' on' : '') + '" data-hsel="all">All accounts</button>' : '') +
+        var rk = function (r) { return 'bh:' + r.acct.id + ':' + (r.code || r.bcode || r.isin || r.name); };
+        var tvS = shown.reduce(function (s, r) { return s + (r.value || 0); }, 0), tpS = shown.reduce(function (s, r) { return s + (r.pnl || 0); }, 0);
+        var html = '<div class="sx-h"><b>Holdings</b><div class="bk-sel">' + (all.length > 1 ? '<button class="pl-chip' + (ST.sel === 'all' ? ' on' : '') + '" data-hsel="all">All accounts</button>' : '') +
             all.map(function (a) { return '<button class="pl-chip' + (ST.sel === a.id || all.length === 1 ? ' on' : '') + '" data-hsel="' + esc(a.id) + '">' + esc(a.label) + '</button>'; }).join('') + '</div><span class="sp"></span>' +
             '<label class="pl-mpq"><i class="fas fa-magnifying-glass"></i><input class="pl-in bk-q" placeholder="Find a stock, a call, an account" value="' + esc(ST.q) + '"></label>' +
             '<button class="btn sm bk-csv"><i class="fas fa-file-csv"></i> CSV</button></div>' +
@@ -306,12 +354,22 @@ var ISBK = (function () {
             shown.map(function (r) {
                 return '<tr><td><b>' + esc(r.code || r.bcode || r.name || r.isin) + '</b>' + (r.name && r.name !== r.code ? ' <span class="muted">' + esc(r.name) + '</span>' : '') + (!r.sym ? ' <span class="bk-tag warn" title="' + esc(r.isin ? 'ISIN ' + r.isin : '') + '">not matched</span>' : '') + (r.t1 ? ' <span class="bk-tag" title="Bought in the last day — not settled yet">T1 ' + r.t1 + '</span>' : '') + '</td>' +
                     (ST.sel === 'all' && all.length > 1 ? '<td>' + logo(r.acct.def, 'xs') + ' ' + esc(r.acct.label) + '</td>' : '') +
-                    '<td class="r">' + num(r.qty, 0) + '</td><td class="r">' + num(r.avg) + '</td><td class="r">' + num(r.ltp) + (r.ltpFrom ? ' <small class="muted" title="Your broker sent no price — this is the last NSE close">*</small>' : '') + '</td><td class="r">' + esc(inr(r.value || 0)) + '</td>' +
-                    '<td class="r ' + tone(r.pnl) + '">' + (r.pnl != null ? esc(inr(r.pnl)) + ' <small>' + (r.ret != null ? pct(r.ret, 1) : '') + '</small>' : '—') + '</td><td class="r">' + pct(r.share, 1) + '</td>' +
+                    '<td class="r">' + num(r.qty, 0) + '</td><td class="r">' + num(r.avg) + '</td><td class="r"' + lvA(rk(r) + ':px', r.ltp) + '>' + num(r.ltp) + (r.ltpFrom === 'nse' ? ' <small class="muted" title="Your broker sent no price — this is the last NSE close">*</small>' : r.ltpFrom === 'live' ? liveChip(r.sym) : '') + '</td><td class="r"' + lvA(rk(r) + ':v', r.value) + '>' + esc(inrL(r.value || 0)) + '</td>' +
+                    '<td class="r ' + tone(r.pnl) + '"' + lvA(rk(r) + ':g', r.pnl) + '>' + (r.pnl != null ? esc(inrL(r.pnl)) + ' <small>' + (r.ret != null ? pct(r.ret, 1) : '') + '</small>' : '—') + '</td><td class="r"' + lvA(rk(r) + ':s') + '>' + pct(r.share, 1) + '</td>' +
                     '<td>' + (r.cand ? '<span class="sx-call c' + r.cand.call.tone + ' sm" title="' + esc(r.cand.call.why || '') + '">' + esc(r.cand.call.n) + '</span> <small class="muted">' + esc(r.cand.sn) + '</small>' : '<span class="muted">not followed</span>') + '</td>' +
                     '<td>' + (r.plans.length ? r.plans.map(function (pl) { return '<a href="#" class="bk-plink" data-openplan="' + esc(pl.id) + '">' + esc(pl.name) + '</a>'; }).join(' ') : '<span class="muted">—</span>') + '</td></tr>';
-            }).join('') + '</tbody><tfoot><tr><td><b>' + shown.length + ' stock' + (shown.length === 1 ? '' : 's') + '</b></td>' + (ST.sel === 'all' && all.length > 1 ? '<td></td>' : '') + '<td></td><td></td><td></td><td class="r"><b>' + esc(inr(shown.reduce(function (s, r) { return s + (r.value || 0); }, 0))) + '</b></td>' +
-            '<td class="r"><b>' + esc(inr(shown.reduce(function (s, r) { return s + (r.pnl || 0); }, 0))) + '</b></td><td colspan="3"></td></tr></tfoot></table></div>';
+            }).join('') + '</tbody><tfoot><tr><td><b>' + shown.length + ' stock' + (shown.length === 1 ? '' : 's') + '</b></td>' + (ST.sel === 'all' && all.length > 1 ? '<td></td>' : '') + '<td></td><td></td><td></td><td class="r"' + lvA('bh:tv', tvS) + '><b>' + esc(inrL(tvS)) + '</b></td>' +
+            '<td class="r"' + lvA('bh:tp', tpS) + '><b>' + esc(inrL(tpS)) + '</b></td><td colspan="3"></td></tr></tfoot></table></div>';
+        return { html: html, shown: shown, nf: nf };
+    }
+    /** "▲ 0.42%" — the change today of a stock priced live. */
+    function liveChip(sym) {
+        var q = window.ISLV && ISLV.quote(sym);
+        if (!q || !(q.prev > 0)) return ' <small class="bk-lv" title="Live price">●</small>';
+        var c = q.ltp / q.prev - 1;
+        return ' <small class="pl-dc ' + (c >= 0 ? 'up' : 'down') + '" title="Live price · since yesterday\'s close">' + (c >= 0 ? '▲' : '▼') + Math.abs(c * 100).toFixed(2) + '%</small>';
+    }
+    function wireHold(box, shown, nf) {
         each(box, '[data-hsel]', function (b) { b.onclick = function () { ST.sel = b.getAttribute('data-hsel'); paintHold(); }; });
         each(box, '[data-hs]', function (t) { t.onclick = function () { var k = t.getAttribute('data-hs'); if (ST.sort === k) ST.dir = -ST.dir; else { ST.sort = k; ST.dir = k === 'name' ? 1 : -1; } paintHold(); }; });
         var qi = box.querySelector('.bk-q'), qt = null;

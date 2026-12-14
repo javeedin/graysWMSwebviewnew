@@ -259,6 +259,7 @@ var ISPL = (function () {
         each(el, '.pl-views [data-v]', function (b) { b.onclick = function () { setView(b.getAttribute('data-v')); }; });
         C.wireLinks(el);
         if (window.ISBK) ISBK.init(brokerApi());
+        if (window.ISLV) { ISLV.watch('plans', liveSyms); ISLV.on(liveTick); }
         setView(view);
         loadSaved().then(function () { paintSavedN(); if (view === 'saved') paintSaved(); if (window.ISBK) ISBK.onPlans(); });
         onShow();
@@ -616,7 +617,7 @@ var ISPL = (function () {
         box.querySelector('.pl-copy').onclick = function () { var t = planText(); C.copy(t, E.md(t)); };
     }
     function mShort(m) { if (m == null) return '—'; var y = Math.floor(m / 12), r = Math.round(m - y * 12); if (r === 12) { y++; r = 0; } return (y ? y + ' yr' : '') + (y && r ? ' ' : '') + (r || !y ? r + ' mo' : ''); }
-    function tile(l, v, s, tone) { return '<div class="pl-tile ' + (tone || '') + '"><span>' + esc(l) + '</span><b>' + esc(v) + '</b><small>' + esc(s) + '</small></div>'; }
+    function tile(l, v, s, tone, key, n) { return '<div class="pl-tile ' + (tone || '') + '"' + (key && window.ISLV ? ISLV.attr(key, n) : '') + '><span>' + esc(l) + '</span><b>' + esc(v) + '</b><small>' + esc(s) + '</small></div>'; }
 
     // ─────────────── why: the gap, where the growth comes from, what would make the goal reachable ───────────────
     function whyFacts() {
@@ -1302,10 +1303,25 @@ var ISPL = (function () {
         var o = {}; x.s.d.forEach(function (d, k) { o[d] = x.s.c[k]; });
         return (PIDX[sym] = o);
     }
-    function priceNow(sym) { var D = data(), h = D && D.H && D.H[sym]; return h && h.s && h.s.c.length ? h.s.c[h.s.c.length - 1] : null; }
+    /** The price now: the live price (is-live.js) when one was read today, else the last close of the Sectors tab. */
+    function priceNow(sym) { var lv = window.ISLV ? ISLV.ltp(sym) : null; if (lv != null) return lv; var D = data(), h = D && D.H && D.H[sym]; return h && h.s && h.s.c.length ? h.s.c[h.s.c.length - 1] : null; }
+    function liveOn() { return !!(window.ISLV && ISLV.has()); }
+    /** Rupees in full (₹10,17,145) while prices are live, so every tick shows; compact (₹10.2 L) otherwise. */
+    function inrL(v) { return liveOn() ? inr(v, true) : inr(v); }
+    /** "the last close" or "the live price (14:32:05)" — what paper trades and rebalances are priced at. */
+    function priceWord() { var st = window.ISLV && liveOn() ? ISLV.state() : null; return st && st.lastAt ? 'the live price (' + new Date(st.lastAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) + ')' : 'the last close'; }
     function highSince(sym, start) { var D = data(), x = D && D.H && D.H[sym], hi = 0; if (x && x.s) x.s.d.forEach(function (d, k) { if (d >= start) hi = Math.max(hi, x.s.c[k]); }); return hi; }
+    var RPM = typeof WeakMap === 'function' ? new WeakMap() : null;
+    /** The plan's book replayed every trading day (memo per plan, data and trades — the live ticks call trackOf every second). */
     function replayOf(p) {
         var D = data(); if (!D || !D.ready || !p.trades) return [];
+        var lt = p.trades[p.trades.length - 1] || {}, mk = D.key + '|' + p.trades.length + '|' + (lt.day || '') + '|' + (lt.side || '') + '|' + (lt.qty || lt.amount || lt.value || '');
+        var m = RPM && RPM.get(p); if (m && m.k === mk) return m.v;
+        var v = replayRaw(p, D);
+        if (RPM) RPM.set(p, { k: mk, v: v });
+        return v;
+    }
+    function replayRaw(p, D) {
         var days = D.cal.days;
         return P.replay(p.trades, days, function (sym, i) { var o = pxIndex(sym); return o && o[days[i]] != null ? o[days[i]] : null; }, function (i) { return D.cal.bench[i]; }, window.ISPH ? ISPH.valueAt : null);
     }
@@ -1331,7 +1347,9 @@ var ISPL = (function () {
                 now[h.sym] = priceNow(h.sym); high[h.sym] = highSince(h.sym, p.start);
                 var c = candOf(h.sym), s = c && secInfo(c.k); extra[h.sym] = { tone: c ? c.tone : null, secDir: s ? s.dir : null };
             });
-            return P.track(p, now, high, today(), extra);
+            var t0 = P.track(p, now, high, today(), extra);
+            if (window.ISLV) t0.day = ISLV.day(p.holdings.map(function (h) { return { sym: h.sym, qty: h.qty }; }));
+            return t0;
         }
         var b = bookOf(p), px = nowPrices(p, b), holdings = [];
         Object.keys(b.pos).forEach(function (sym) {
@@ -1349,6 +1367,8 @@ var ISPL = (function () {
         if (window.ISPH && pl.status === 'ACTIVE') t.signals = t.signals.concat(ISPH.trackerSignals(pl, t));
         var rp = replayOf(p), last = rp.length ? rp[rp.length - 1] : null;
         t.nifty = last && last.nifty != null ? last.nifty : null;
+        if (window.ISLV && t.nifty != null && pl.status !== 'CLOSED') { var Dn = data(), bc = Dn && Dn.cal && Dn.cal.bench; if (bc && bc.length) t.nifty = ISLV.niftyNowOf(t.nifty, bc[bc.length - 1]); }
+        if (window.ISLV && pl.status !== 'CLOSED') t.day = ISLV.day(Object.keys(b.pos).map(function (sym) { return { sym: sym, qty: b.pos[sym].qty }; }));
         if (pl.status === 'CLOSED') t.signals = [];
         return t;
     }
@@ -1405,9 +1425,9 @@ var ISPL = (function () {
             return tr;
         }
         C.modal({
-            title: paper ? 'Paper trade — buy at the last close' : 'I bought them — enter what you paid', wide: true,
+            title: paper ? 'Paper trade — buy at ' + priceWord() : 'I bought them — enter what you paid', wide: true,
             html: (isNew ? '<label class="pl-l">Name<input class="pl-in pl-nm" value="' + esc(pl.name) + '"></label>' : '') +
-                '<p class="pl-lockinfo"><i class="fas fa-lock"></i> ' + (paper ? 'Paper money: every stock is bought at its close of <b>' + esc(dayDate(day)) + '</b>, costs included.' : pre ? 'Filled in from your trading account: its shares and average cost. Correct anything that differs.' : 'Enter the shares and prices you really paid.') +
+                '<p class="pl-lockinfo"><i class="fas fa-lock"></i> ' + (paper ? 'Paper money: every stock is bought at ' + (liveOn() ? '<b>' + esc(priceWord()) + '</b>' : 'its close of <b>' + esc(dayDate(day)) + '</b>') + ', costs included.' : pre ? 'Filled in from your trading account: its shares and average cost. Correct anything that differs.' : 'Enter the shares and prices you really paid.') +
                 ' Confirming <b>locks the plan</b>: its stocks, shares and prices are fixed, nothing can be edited. From then on only trades change it — sell, add money, rebalance, close — and each one is recorded.</p>' +
                 '<div class="sx-scroll">' + tableHtml() + '</div><div class="pl-bsum"></div>' +
                 (p.monthly ? '<p class="muted">Your plan adds ' + esc(inr(p.monthly)) + ' a month — My plans reminds you each month (Add money).</p>' : ''),
@@ -1646,6 +1666,7 @@ var ISPL = (function () {
             (accts.length ? '<select class="pl-in pl-mpa" title="Trading account"><option value="">Every account</option>' + accts.map(function (a) { return '<option value="' + esc(a.id) + '"' + (S.mp.acct === a.id ? ' selected' : '') + '>' + esc(a.label) + '</option>'; }).join('') + '<option value="-"' + (S.mp.acct === '-' ? ' selected' : '') + '>No account linked</option></select>' : '') +
             '<select class="pl-in pl-mps" title="Sort">' + SORTS.map(function (o) { return '<option value="' + o.k + '"' + (S.mp.sort === o.k ? ' selected' : '') + '>' + esc(o.n) + '</option>'; }).join('') + '</select>' +
             '<button class="btn sm pl-mpd" title="Reverse the order"><i class="fas ' + (S.mp.dir > 0 ? 'fa-arrow-up-short-wide' : 'fa-arrow-down-wide-short') + '"></i></button>' +
+            (window.ISLV ? ISLV.controls('plans') : '') +
             '<span class="sp"></span>' +
             '<div class="seg pl-mpv" role="tablist" aria-label="View"><button data-mv="cards" class="' + (S.mp.view !== 'list' ? 'on' : '') + '" title="Card view"><i class="fas fa-grip"></i> Cards</button><button data-mv="list" class="' + (S.mp.view === 'list' ? 'on' : '') + '" title="List view"><i class="fas fa-list"></i> List</button></div>' +
             '</div><div class="pl-mpres"></div>';
@@ -1658,30 +1679,41 @@ var ISPL = (function () {
         box.querySelector('.pl-mps').onchange = function () { S.mp.sort = this.value; S.mp.dir = (SORTS.filter(function (o) { return o.k === S.mp.sort; })[0] || { d: -1 }).d; paintSaved(); save(); };
         box.querySelector('.pl-mpd').onclick = function () { S.mp.dir = -(S.mp.dir || -1); paintSaved(); save(); };
         var sa = box.querySelector('.pl-mpa'); if (sa) sa.onchange = function () { S.mp.acct = sa.value; repaint(); };
+        if (window.ISLV) ISLV.wire(box);
         paintMpRes(box.querySelector('.pl-mpres'), R0);
     }
     function totalsOf(rows) {
         var g = {};
         rows.forEach(function (r) {
             var k = r.kind === 'closed' ? null : r.kind; if (!k) return;
-            var o = g[k] || (g[k] = { n: 0, put: 0, worth: 0, gain: 0, nifty: 0, nN: 0 });
+            var o = g[k] || (g[k] = { n: 0, put: 0, worth: 0, gain: 0, nifty: 0, nN: 0, day: 0, dayBase: 0, dN: 0 });
             o.n++; o.put += r.t.invested || 0; o.worth += r.t.value || 0; o.gain += r.t.gain || 0;
+            if (r.t.day) { o.day += r.t.day.amt; o.dayBase += r.t.day.base; o.dN++; }
             if (r.vn != null) { o.nifty += r.vn; o.nN++; }
         });
         return g;
     }
-    function paintMpRes(box, R0) {
-        if (!box) return;
-        var R = R0 || mpRows(), rows = R.shown, list = S.mp.view === 'list';
+    function lvA(key, n) { return window.ISLV ? ISLV.attr(key, n) : ''; }
+    /** Today's change in words: "today +₹1,234 · +0.42%" (empty without live prices). */
+    function dayTxt(d) { return d ? 'today ' + (d.amt >= 0 ? '+' : '') + inr(d.amt, true) + ' · ' + (d.pct >= 0 ? '+' : '') + (d.pct * 100).toFixed(2) + '%' : ''; }
+    function dayCls(d, base) { return d ? tone(d.amt, base || d.base || 1) : ''; }
+    /** The results under the My plans toolbar: totals per kind, then the cards or the list. Values carry data-lv keys (live ticks). */
+    function mpResHtml(R) {
+        var rows = R.shown, list = S.mp.view === 'list';
         var tot = totalsOf(rows), TN = { real: 'Real money', paper: 'Paper trading', planned: 'Planned — if bought on the day it was made' };
         var sum = ['real', 'paper', 'planned'].filter(function (k) { return tot[k]; }).map(function (k) {
             var o = tot[k];
-            return '<div class="pl-mpt ' + k + '"><span>' + esc(TN[k]) + ' <small>' + o.n + ' plan' + (o.n === 1 ? '' : 's') + '</small></span><b>' + esc(inr(o.worth)) + '</b><small>put in ' + esc(inr(o.put)) + ' · <span class="' + tone(o.gain, o.put) + '">' + esc(inr(o.gain)) + ' ' + pct(o.put ? o.gain / o.put : 0, 1) + '</span>' +
-                (o.nN ? ' · vs Nifty <span class="' + tone(o.nifty, o.put) + '">' + (o.nifty >= 0 ? '+' : '') + esc(inr(o.nifty)) + '</span>' : '') + '</small></div>';
+            return '<div class="pl-mpt ' + k + '"><span>' + esc(TN[k]) + ' <small>' + o.n + ' plan' + (o.n === 1 ? '' : 's') + '</small></span><b' + lvA('t:' + k + ':w', o.worth) + '>' + esc(inrL(o.worth)) + '</b><small>put in ' + esc(inr(o.put)) + ' · <span class="' + tone(o.gain, o.put) + '"' + lvA('t:' + k + ':g', o.gain) + '>' + esc(inrL(o.gain)) + ' ' + pct(o.put ? o.gain / o.put : 0, 1) + '</span>' +
+                (o.nN ? ' · vs Nifty <span class="' + tone(o.nifty, o.put) + '"' + lvA('t:' + k + ':n', o.nifty) + '>' + (o.nifty >= 0 ? '+' : '') + esc(inrL(o.nifty)) + '</span>' : '') +
+                ' <span class="pl-dayt ' + (o.dN ? tone(o.day, o.dayBase) : '') + '"' + lvA('t:' + k + ':d', o.dN ? o.day : null) + '>' + (o.dN ? ' · ' + esc(dayTxt({ amt: o.day, pct: o.dayBase ? o.day / o.dayBase : 0 })) : '') + '</span></small></div>';
         }).join('');
         var head = '<div class="pl-mpsum">' + sum + '<span class="pl-mpn muted">' + (rows.length === R.all.length ? rows.length + ' plans' : rows.length + ' of ' + R.all.length + ' plans') + '</span></div>';
-        if (!rows.length) { box.innerHTML = head + '<div class="sx-card muted pl-mpnone"><i class="fas fa-filter-circle-xmark"></i> No plan matches — <a href="#" class="pl-mpclr">clear the filters</a></div>'; wireRes(); return; }
-        box.innerHTML = head + (list ? listHtml(rows) : '<div class="pl-cards">' + rows.map(cardHtml).join('') + '</div>');
+        if (!rows.length) return head + '<div class="sx-card muted pl-mpnone"><i class="fas fa-filter-circle-xmark"></i> No plan matches — <a href="#" class="pl-mpclr">clear the filters</a></div>';
+        return head + (list ? listHtml(rows) : '<div class="pl-cards">' + rows.map(cardHtml).join('') + '</div>');
+    }
+    function paintMpRes(box, R0) {
+        if (!box) return;
+        box.innerHTML = mpResHtml(R0 || mpRows());
         wireRes();
         function wireRes() {
             var clr = box.querySelector('.pl-mpclr');
@@ -1698,11 +1730,12 @@ var ISPL = (function () {
         return '<div class="sx-card pl-pc" data-id="' + esc(pl.id) + '"><div class="pl-pch"><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span></div>' +
             '<div class="muted">' + (bought ? (pl.status === 'CLOSED' ? 'Closed ' + esc(dayDate(p.closed.day)) : 'Bought ' + esc(dayDate(p.start))) : 'Made ' + esc(dayDate(p.start))) + ' · ' + nStocks(r) + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div>' +
             acctChip(pl) +
-            '<div class="pl-pcv"><div><span>' + (bought ? 'Worth now' : 'If bought then') + '</span><b>' + esc(inr(t.value)) + '</b></div><div><span>Profit</span><b class="' + tone(t.gain, t.invested) + '">' + esc(inr(t.gain)) + '</b><small>' + pct(t.gain / t.invested, 1) + '</small></div>' +
-            (vn != null ? '<div><span>vs Nifty</span><b class="' + tone(vn, t.invested) + '">' + (vn >= 0 ? '+' : '') + esc(inr(vn)) + '</b><small>same money in Nifty</small></div>'
-                : '<div><span>Against the plan</span>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<b>—</b>') + '</div>') + '</div>' +
-            (bought && pl.status === 'ACTIVE' ? '<div class="pl-pcx"><span>Against the plan: ' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '—') + '</span><span>Mix gap: <b class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</b></span><span>' + (p.trades.length - 1) + ' trades</span></div>' : '') +
-            (t.signals.length ? '<div class="pl-sigs">' + t.signals.slice(0, 3).map(function (s) { return '<span class="pl-sig t' + s.tone + '">' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>'; }).join('') + (t.signals.length > 3 ? '<span class="muted">+' + (t.signals.length - 3) + ' more</span>' : '') + '</div>' : '<div class="muted">' + (pl.status === 'CLOSED' ? 'Closed with ' + esc(inr(p.closed.gain)) + ' profit before tax' : 'No sell signals') + '</div>') +
+            '<div class="pl-pcv"><div><span>' + (bought ? 'Worth now' : 'If bought then') + '</span><b' + lvA(pl.id + ':v', t.value) + '>' + esc(inrL(t.value)) + '</b><small class="pl-day ' + dayCls(t.day) + '"' + lvA(pl.id + ':d', t.day ? t.day.amt : null) + '>' + esc(dayTxt(t.day)) + '</small></div>' +
+            '<div><span>Profit</span><b class="' + tone(t.gain, t.invested) + '"' + lvA(pl.id + ':g', t.gain) + '>' + esc(inrL(t.gain)) + '</b><small' + lvA(pl.id + ':gp') + '>' + pct(t.gain / t.invested, 1) + '</small></div>' +
+            (vn != null ? '<div><span>vs Nifty</span><b class="' + tone(vn, t.invested) + '"' + lvA(pl.id + ':n', vn) + '>' + (vn >= 0 ? '+' : '') + esc(inrL(vn)) + '</b><small>same money in Nifty</small></div>'
+                : '<div><span>Against the plan</span><span' + lvA(pl.id + ':pos') + '>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<b>—</b>') + '</span></div>') + '</div>' +
+            (bought && pl.status === 'ACTIVE' ? '<div class="pl-pcx"><span>Against the plan: <span' + lvA(pl.id + ':pos2') + '>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '—') + '</span></span><span>Mix gap: <b class="' + (t.drift.max >= 0.05 ? 'down' : '') + '"' + lvA(pl.id + ':gap', -t.drift.max) + '>' + (t.drift.max * 100).toFixed(1) + ' pts</b></span><span>' + (p.trades.length - 1) + ' trades</span></div>' : '') +
+            '<div class="pl-sigw"' + lvA(pl.id + ':sig') + '>' + (t.signals.length ? '<div class="pl-sigs">' + t.signals.slice(0, 3).map(function (s) { return '<span class="pl-sig t' + s.tone + '">' + esc((s.n ? s.n + ': ' : '') + s.t) + '</span>'; }).join('') + (t.signals.length > 3 ? '<span class="muted">+' + (t.signals.length - 3) + ' more</span>' : '') + '</div>' : '<div class="muted">' + (pl.status === 'CLOSED' ? 'Closed with ' + esc(inr(p.closed.gain)) + ' profit before tax' : 'No sell signals') + '</div>') + '</div>' +
             '<div class="pl-pca">' + actionBtns(pl, false) + '</div></div>';
     }
     function nStocks(r) { var p = r.pl.p; return p.trades ? Object.keys(r.t.book.pos).filter(function (s) { return r.t.book.pos[s].qty > 0; }).length : p.holdings.length; }
@@ -1723,18 +1756,18 @@ var ISPL = (function () {
                 return '<tr data-row="' + esc(pl.id) + '" class="pl-lr k-' + r.kind + '"><td><b>' + esc(pl.name) + '</b><div class="pl-lsub">' + kindBadge(pl) + ' <span class="muted">' + nStocks(r) + ' stocks · ' + Math.round(p.pHit * 100) + '% chance when made</span></div></td>' +
                     '<td class="pl-nw">' + esc(dayDate(bought && pl.status !== 'CLOSED' ? p.start : pl.status === 'CLOSED' ? p.closed.day : p.start)) + '<div class="muted pl-sm">' + (pl.status === 'CLOSED' ? 'closed' : bought ? 'bought' : 'made') + ' · stay ' + (p.holdFor ? P.months(p.holdFor) : '—') + '</div></td>' +
                     '<td>' + (acctChip(pl, true) || '<span class="muted">—</span>') + '</td>' +
-                    '<td class="r pl-nw">' + esc(inr(t.invested)) + ' → <b>' + esc(inr(t.value)) + '</b><div class="muted pl-sm">' + (bought ? 'worth now' : 'if bought then') + '</div></td>' +
-                    '<td class="r pl-nw"><b class="' + tone(t.gain, t.invested) + '">' + esc(inr(t.gain)) + '</b><div class="pl-sm ' + tone(t.gain, t.invested) + '">' + pct(t.invested ? t.gain / t.invested : 0, 1) + '</div></td>' +
-                    '<td class="r pl-nw">' + (r.vn != null ? '<b class="' + tone(r.vn, t.invested) + '">' + (r.vn >= 0 ? '+' : '') + esc(inr(r.vn)) + '</b>' : '<span class="muted">—</span>') + '</td>' +
-                    '<td>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<span class="muted">—</span>') + '</td>' +
-                    '<td class="r">' + (bought && pl.status === 'ACTIVE' && t.drift ? '<span class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</span>' : '<span class="muted">—</span>') + '</td>' +
-                    '<td class="pl-lsig">' + sig + '</td><td class="pl-nw r pl-lact">' + actionBtns(pl, true) + '</td></tr>';
+                    '<td class="r pl-nw">' + esc(inr(t.invested)) + ' → <b' + lvA(pl.id + ':v', t.value) + '>' + esc(inrL(t.value)) + '</b><div class="muted pl-sm">' + (bought ? 'worth now' : 'if bought then') + ' <span class="pl-day ' + dayCls(t.day) + '"' + lvA(pl.id + ':d', t.day ? t.day.amt : null) + '>' + esc(dayTxt(t.day)) + '</span></div></td>' +
+                    '<td class="r pl-nw"><b class="' + tone(t.gain, t.invested) + '"' + lvA(pl.id + ':g', t.gain) + '>' + esc(inrL(t.gain)) + '</b><div class="pl-sm ' + tone(t.gain, t.invested) + '"' + lvA(pl.id + ':gp') + '>' + pct(t.invested ? t.gain / t.invested : 0, 1) + '</div></td>' +
+                    '<td class="r pl-nw"' + lvA(pl.id + ':n', r.vn) + '>' + (r.vn != null ? '<b class="' + tone(r.vn, t.invested) + '">' + (r.vn >= 0 ? '+' : '') + esc(inrL(r.vn)) + '</b>' : '<span class="muted">—</span>') + '</td>' +
+                    '<td' + lvA(pl.id + ':pos') + '>' + (t.pos ? '<b class="pl-pos p' + t.pos.tone + '">' + esc(t.pos.n) + '</b>' : '<span class="muted">—</span>') + '</td>' +
+                    '<td class="r"' + lvA(pl.id + ':gap', t.drift ? -t.drift.max : null) + '>' + (bought && pl.status === 'ACTIVE' && t.drift ? '<span class="' + (t.drift.max >= 0.05 ? 'down' : '') + '">' + (t.drift.max * 100).toFixed(1) + ' pts</span>' : '<span class="muted">—</span>') + '</td>' +
+                    '<td class="pl-lsig"' + lvA(pl.id + ':sig') + '>' + sig + '</td><td class="pl-nw r pl-lact">' + actionBtns(pl, true) + '</td></tr>';
             }).join('') + '</tbody><tfoot>' +
             ['real', 'paper', 'planned'].filter(function (k) { return tot[k]; }).map(function (k) {
                 var o = tot[k];
                 return '<tr class="pl-lt"><td colspan="3"><b>' + esc({ real: 'Real money', paper: 'Paper trading', planned: 'Planned (if bought)' }[k]) + '</b> <span class="muted">' + o.n + ' plan' + (o.n === 1 ? '' : 's') + '</span></td>' +
-                    '<td class="r pl-nw">' + esc(inr(o.put)) + ' → <b>' + esc(inr(o.worth)) + '</b></td><td class="r pl-nw"><b class="' + tone(o.gain, o.put) + '">' + esc(inr(o.gain)) + '</b> <small>' + pct(o.put ? o.gain / o.put : 0, 1) + '</small></td>' +
-                    '<td class="r pl-nw">' + (o.nN ? '<b class="' + tone(o.nifty, o.put) + '">' + (o.nifty >= 0 ? '+' : '') + esc(inr(o.nifty)) + '</b>' : '') + '</td><td colspan="4"></td></tr>';
+                    '<td class="r pl-nw">' + esc(inr(o.put)) + ' → <b' + lvA('f:' + k + ':w', o.worth) + '>' + esc(inrL(o.worth)) + '</b></td><td class="r pl-nw"' + lvA('f:' + k + ':g', o.gain) + '><b class="' + tone(o.gain, o.put) + '">' + esc(inrL(o.gain)) + '</b> <small>' + pct(o.put ? o.gain / o.put : 0, 1) + '</small></td>' +
+                    '<td class="r pl-nw"' + lvA('f:' + k + ':n', o.nN ? o.nifty : null) + '>' + (o.nN ? '<b class="' + tone(o.nifty, o.put) + '">' + (o.nifty >= 0 ? '+' : '') + esc(inrL(o.nifty)) + '</b>' : '') + '</td><td colspan="4"></td></tr>';
             }).join('') + '</tfoot></table></div></div>';
     }
     function wireCards(box) {
@@ -1769,40 +1802,13 @@ var ISPL = (function () {
         var vn = vsNifty(t);
         var acts = bought ? (active ? '<button class="btn sm btn-primary pl-rb"><i class="fas fa-scale-balanced"></i> Rebalance</button><button class="btn sm pl-tu"><i class="fas fa-piggy-bank"></i> Add money</button><button class="btn sm pl-cl"><i class="fas fa-door-closed"></i> Sell all &amp; close</button>' : '')
             : '<button class="btn sm btn-primary pl-pb"><i class="fas fa-flask"></i> Paper buy now</button><button class="btn sm pl-rbuy"><i class="fas fa-indian-rupee-sign"></i> I bought them</button>';
-        var tiles = tile(bought ? 'Worth now' : 'If bought on ' + dayDate(p.start), inr(t.value), 'put in ' + inr(t.invested), '') +
-            tile('Profit', inr(t.gain), pct(t.gain / t.invested, 1) + (t.realized ? ' · booked ' + inr(t.realized) : ''), Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'ok' : 'bad') +
-            (vn != null ? tile('Against Nifty', (vn >= 0 ? '+' : '') + inr(vn), 'the same money in Nifty: ' + inr(t.nifty), Math.abs(vn) < t.invested * 0.005 ? '' : vn >= 0 ? 'ok' : 'bad') : '') +
-            tile('Against the plan', t.pos ? t.pos.n : '—', t.band ? (t.band.p95 - t.band.p5 < t.value * 0.01 ? 'just started — the futures spread out from here' : 'half of the futures between ' + inr(t.band.p25) + ' and ' + inr(t.band.p75) + ' now') : '', t.pos ? (t.pos.tone > 0 ? 'ok' : t.pos.tone === -1 ? 'mid' : 'bad') : '') +
-            tile('Time', P.months(Math.round(t.months)), 'of ' + (p.holdFor ? P.months(p.holdFor) : '—') + ' planned', '') +
-            tile('Goal', inr(p.target) + ' profit', inr(Math.max(0, p.target - t.gain)) + ' to go', '') +
-            (bought ? tile('Mix gap', (t.drift.max * 100).toFixed(1) + ' points', 'largest gap from the plan\'s mix · rebalance at 5', t.drift.max >= 0.05 ? 'mid' : 'ok') +
-                tile('Tax on booked gains', inr(t.book.tax), 'estimate · ' + t.book.nSell + ' sale' + (t.book.nSell === 1 ? '' : 's') + ' so far', '') : '');
-        var hrows = '';
-        if (bought) {
-            var syms = Object.keys(t.book.pos).filter(function (s) { return t.book.pos[s].qty > 0; });
-            Object.keys(t.target).forEach(function (s) { if (syms.indexOf(s) < 0) syms.push(s); });
-            hrows = syms.map(function (s) {
-                var q = t.book.pos[s] || { qty: 0, avg: 0 }, m = metaOf(p, s), now = t.px[s], c = candOf(s), val = q.qty * (now != null ? now : q.avg), dr = t.drift.rows.filter(function (r) { return r.sym === s; })[0];
-                var g = q.qty && now != null ? q.qty * (now - q.avg) : null;
-                return '<tr class="' + (q.qty ? '' : 'pl-rno') + '"><td><b>' + esc(m.n) + '</b> <span class="muted">' + esc(code(s)) + '</span></td><td class="r">' + q.qty + '</td><td class="r">' + (q.qty ? X.num(q.avg) : '—') + '</td><td class="r">' + (now != null ? X.num(now) : '—') + '</td>' +
-                    '<td class="r">' + esc(inr(val)) + '</td><td class="r">' + (dr ? pct(dr.now, 1) + ' <small class="muted">/ ' + pct(dr.target, 1) + '</small>' : '—') + '</td>' +
-                    '<td class="r ' + (g == null ? '' : g >= 0 ? 'up' : 'down') + '">' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / q.avg - 1, 1) + '</small>' : q.qty ? '—' : '<span class="muted">not held</span>') + '</td>' +
-                    '<td class="r">' + (m.exit ? X.num(m.exit.stop) : '—') + '</td><td class="r">' + (m.exit && m.exit.target ? X.num(m.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td>' +
-                    '<td>' + (active && q.qty ? '<a href="#" data-sell="' + esc(s) + '">' + (paper ? 'Sell' : 'Sold') + '</a>' : '') + '</td></tr>';
-            }).join('');
-        } else {
-            hrows = p.holdings.map(function (h) {
-                var now = priceNow(h.sym), c = candOf(h.sym), g = now != null ? h.qty * (now - h.price) : null;
-                return '<tr><td><b>' + esc(h.n) + '</b> <span class="muted">' + esc(code(h.sym)) + '</span></td><td class="r">' + h.qty + '</td><td class="r">' + X.num(h.price) + '</td><td class="r">' + (now != null ? X.num(now) : '—') + '</td>' +
-                    '<td class="r">' + (now != null ? esc(inr(h.qty * now)) : '—') + '</td><td class="r">' + pct(h.w, 1) + '</td><td class="r ' + (g >= 0 ? 'up' : 'down') + '">' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / h.price - 1, 1) + '</small>' : '—') + '</td>' +
-                    '<td class="r">' + (h.exit ? X.num(h.exit.stop) : '—') + '</td><td class="r">' + (h.exit && h.exit.target ? X.num(h.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td><td></td></tr>';
-            }).join('');
-        }
+        var parts = trkParts(pl, t), tiles = parts.tiles, hrows = parts.hrows;
         var trades = bought ? p.trades.slice().reverse() : [];
-        box.innerHTML = '<div class="sx-card pl-trk"><div class="sx-h"><a href="#" class="pl-back"><i class="fas fa-arrow-left"></i> My plans</a><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span><span class="sp"></span>' + acts +
+        box.innerHTML = '<div class="sx-card pl-trk"><div class="sx-h"><a href="#" class="pl-back"><i class="fas fa-arrow-left"></i> My plans</a><b>' + esc(pl.name) + '</b><span class="pl-badges">' + kindBadge(pl) + '</span>' +
+            (window.ISLV && pl.status !== 'CLOSED' ? ISLV.controls('plan') : '') + '<span class="sp"></span>' + acts +
             '<button class="btn sm pl-again" title="Open the planner with this plan\'s goal and choices"><i class="fas fa-rotate-right"></i> Plan it again</button></div>' +
             (bought ? '<div class="pl-lockbar"><i class="fas fa-lock"></i><span>' + (pl.status === 'CLOSED' ? 'Closed on ' + esc(dayDate(p.closed.day)) + ' with <b>' + esc(inr(p.closed.gain)) + '</b> profit before tax' + (p.closed.nifty != null ? ' (the same money in Nifty: ' + esc(inr(p.closed.nifty)) + ')' : '') + '.' :
-                'Locked on ' + esc(dayDate(p.locked.day)) + (p.locked.migrated ? ' (saved before paper trading — its buys became the first trades)' : '') + ': its stocks, shares and prices are fixed. Only trades change it, and each is recorded below' + (paper ? ' — paper trades use the last close.' : '.')) +
+                'Locked on ' + esc(dayDate(p.locked.day)) + (p.locked.migrated ? ' (saved before paper trading — its buys became the first trades)' : '') + ': its stocks, shares and prices are fixed. Only trades change it, and each is recorded below' + (paper ? ' — paper trades use ' + priceWord() + '.' : '.')) +
                 (p.rev ? ' The mix was refreshed with new calls ' + p.rev + ' time' + (p.rev === 1 ? '' : 's') + '.' : '') + '</span></div>'
                 : '<div class="pl-lockbar open"><i class="fas fa-lock-open"></i><span>Not bought yet — this shows what the plan would be worth had you bought it on ' + esc(dayDate(p.start)) + '. <b>Paper buy now</b> tests it with paper money from today; <b>I bought them</b> records your real buy. Either one locks the plan.</span></div>') +
             '<div class="pl-tiles">' + tiles + '</div>' +
@@ -1828,6 +1834,7 @@ var ISPL = (function () {
             '</div>';
         drawFan(box.querySelector('.pl-tfan'), sim, { amount: p.amount, monthly: p.monthly, target: p.goalAdd || p.target, start: p.start, holdFor: p.holdFor, actual: pa.actual, bench: pa.bench, label0: monthDate(p.start, 0) });
         box.querySelector('.pl-back').onclick = function (e) { e.preventDefault(); OPEN = null; paintSaved(); };
+        if (window.ISLV) ISLV.wire(box);
         if (window.ISPB) {
             var bmix = bought ? targetOf(p) : {}, bmeta = {};
             if (!bought) p.holdings.forEach(function (h) { var w = mixOf(p)[h.sym] != null ? mixOf(p)[h.sym] : h.w; if (w > 0) bmix[h.sym] = w; });
@@ -1851,6 +1858,48 @@ var ISPL = (function () {
             each(box, '[data-hclose2]', function (b) { b.onclick = function () { var x = box.querySelector('[data-hclose="' + b.getAttribute('data-hclose2') + '"]'); if (x) x.click(); }; });
         }
     }
+    /** The tiles and the holdings rows of an opened plan (values with data-lv keys, so live ticks change them in place). */
+    function trkParts(pl, t) {
+        var p = pl.p, bought = !!p.trades, active = pl.status === 'ACTIVE', paper = p.kind !== 'real', vn = vsNifty(t);
+        var tiles = tile(bought ? 'Worth now' : 'If bought on ' + dayDate(p.start), inrL(t.value), 'put in ' + inr(t.invested), '', 'tk:v', t.value) +
+            (t.day ? tile('Today', (t.day.amt >= 0 ? '+' : '') + inr(t.day.amt, true), (t.day.pct >= 0 ? '+' : '') + (t.day.pct * 100).toFixed(2) + '% since yesterday\'s close · ' + t.day.n + ' stock' + (t.day.n === 1 ? '' : 's') + ' priced live', Math.abs(t.day.amt) < t.day.base * 0.0005 ? '' : t.day.amt >= 0 ? 'ok' : 'bad', 'tk:d', t.day.amt) : '') +
+            tile('Profit', inrL(t.gain), pct(t.gain / t.invested, 1) + (t.realized ? ' · booked ' + inr(t.realized) : ''), Math.abs(t.gain) < t.invested * 0.005 ? '' : t.gain >= 0 ? 'ok' : 'bad', 'tk:g', t.gain) +
+            (vn != null ? tile('Against Nifty', (vn >= 0 ? '+' : '') + inrL(vn), 'the same money in Nifty: ' + inrL(t.nifty), Math.abs(vn) < t.invested * 0.005 ? '' : vn >= 0 ? 'ok' : 'bad', 'tk:n', vn) : '') +
+            tile('Against the plan', t.pos ? t.pos.n : '—', t.band ? (t.band.p95 - t.band.p5 < t.value * 0.01 ? 'just started — the futures spread out from here' : 'half of the futures between ' + inr(t.band.p25) + ' and ' + inr(t.band.p75) + ' now') : '', t.pos ? (t.pos.tone > 0 ? 'ok' : t.pos.tone === -1 ? 'mid' : 'bad') : '', 'tk:pos') +
+            tile('Time', P.months(Math.round(t.months)), 'of ' + (p.holdFor ? P.months(p.holdFor) : '—') + ' planned', '') +
+            tile('Goal', inr(p.target) + ' profit', inr(Math.max(0, p.target - t.gain)) + ' to go', '', 'tk:goal', t.gain) +
+            (bought ? tile('Mix gap', (t.drift.max * 100).toFixed(1) + ' points', 'largest gap from the plan\'s mix · rebalance at 5', t.drift.max >= 0.05 ? 'mid' : 'ok', 'tk:gap', -t.drift.max) +
+                tile('Tax on booked gains', inr(t.book.tax), 'estimate · ' + t.book.nSell + ' sale' + (t.book.nSell === 1 ? '' : 's') + ' so far', '') : '');
+        var hrows = '';
+        if (bought) {
+            var syms = Object.keys(t.book.pos).filter(function (s) { return t.book.pos[s].qty > 0; });
+            Object.keys(t.target).forEach(function (s) { if (syms.indexOf(s) < 0) syms.push(s); });
+            hrows = syms.map(function (s) {
+                var q = t.book.pos[s] || { qty: 0, avg: 0 }, m = metaOf(p, s), now = t.px[s], c = candOf(s), val = q.qty * (now != null ? now : q.avg), dr = t.drift.rows.filter(function (r) { return r.sym === s; })[0];
+                var g = q.qty && now != null ? q.qty * (now - q.avg) : null;
+                return '<tr class="' + (q.qty ? '' : 'pl-rno') + '"><td><b>' + esc(m.n) + '</b> <span class="muted">' + esc(code(s)) + '</span></td><td class="r">' + q.qty + '</td><td class="r">' + (q.qty ? X.num(q.avg) : '—') + '</td><td class="r"' + lvA('h:' + s + ':px', now) + '>' + (now != null ? X.num(now) + dayChip(s) : '—') + '</td>' +
+                    '<td class="r"' + lvA('h:' + s + ':v', val) + '>' + esc(inr(val)) + '</td><td class="r"' + lvA('h:' + s + ':dr') + '>' + (dr ? pct(dr.now, 1) + ' <small class="muted">/ ' + pct(dr.target, 1) + '</small>' : '—') + '</td>' +
+                    '<td class="r ' + (g == null ? '' : g >= 0 ? 'up' : 'down') + '"' + lvA('h:' + s + ':g', g) + '>' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / q.avg - 1, 1) + '</small>' : q.qty ? '—' : '<span class="muted">not held</span>') + '</td>' +
+                    '<td class="r">' + (m.exit ? X.num(m.exit.stop) : '—') + '</td><td class="r">' + (m.exit && m.exit.target ? X.num(m.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td>' +
+                    '<td>' + (active && q.qty ? '<a href="#" data-sell="' + esc(s) + '">' + (paper ? 'Sell' : 'Sold') + '</a>' : '') + '</td></tr>';
+            }).join('');
+        } else {
+            hrows = p.holdings.map(function (h) {
+                var now = priceNow(h.sym), c = candOf(h.sym), g = now != null ? h.qty * (now - h.price) : null;
+                return '<tr><td><b>' + esc(h.n) + '</b> <span class="muted">' + esc(code(h.sym)) + '</span></td><td class="r">' + h.qty + '</td><td class="r">' + X.num(h.price) + '</td><td class="r"' + lvA('h:' + h.sym + ':px', now) + '>' + (now != null ? X.num(now) + dayChip(h.sym) : '—') + '</td>' +
+                    '<td class="r"' + lvA('h:' + h.sym + ':v', now != null ? h.qty * now : null) + '>' + (now != null ? esc(inr(h.qty * now)) : '—') + '</td><td class="r">' + pct(h.w, 1) + '</td><td class="r ' + (g >= 0 ? 'up' : 'down') + '"' + lvA('h:' + h.sym + ':g', g) + '>' + (g != null ? esc(inr(g)) + ' <small>' + pct(now / h.price - 1, 1) + '</small>' : '—') + '</td>' +
+                    '<td class="r">' + (h.exit ? X.num(h.exit.stop) : '—') + '</td><td class="r">' + (h.exit && h.exit.target ? X.num(h.exit.target) : '—') + '</td><td>' + (c ? callChip(c.call) : '<span class="muted">—</span>') + '</td><td></td></tr>';
+            }).join('');
+        }
+        return { tiles: tiles, hrows: hrows };
+    }
+    /** A stock's change today under its price: ▲ 0.42% (live prices only). */
+    function dayChip(sym) {
+        var q = window.ISLV && ISLV.quote(sym);
+        if (!q || !(q.prev > 0)) return '';
+        var c = q.ltp / q.prev - 1;
+        return ' <small class="pl-dc ' + (c >= 0 ? 'up' : 'down') + '">' + (c >= 0 ? '▲' : '▼') + Math.abs(c * 100).toFixed(2) + '%</small>';
+    }
     /** What the hedge panel needs from the planner. */
     function hedgeApi() {
         return { addTrades: addTrades, book: bookOf, track: trackOf, fo: taxSet().fo,
@@ -1859,6 +1908,36 @@ var ISPL = (function () {
                 Object.keys(b.pos).forEach(function (s) { var q = b.pos[s]; if (q.qty > 0) { var c = candOf(s); w.push(q.qty * (px[s] != null ? px[s] : q.avg)); be.push(c && c.beta != null ? c.beta : 1); } });
                 return ISHE.portBeta(w, be);
             } };
+    }
+
+    // ── live prices (is-live.js): which stocks are on screen, and the numbers changed in place on every tick ──
+    function liveSyms() {
+        if (!el || el.offsetParent === null || view !== 'saved' || !savedLoaded) return [];
+        var s = {}, list = OPEN ? SAVED.filter(function (x) { return x.id === OPEN; }) : SAVED;
+        list.forEach(function (pl) {
+            if (pl.status === 'CLOSED') return;
+            var p = pl.p;
+            if (p.trades) { var b = bookOf(p); Object.keys(b.pos).forEach(function (k) { if (b.pos[k].qty > 0) s[k] = 1; }); Object.keys(mixOf(p)).forEach(function (k) { s[k] = 1; }); }
+            else (p.holdings || []).forEach(function (h) { s[h.sym] = 1; });
+        });
+        var out = Object.keys(s);
+        if (out.length) out.push('^NSEI');
+        return out;
+    }
+    function liveTick() {
+        if (!el || el.offsetParent === null || view !== 'saved') return;
+        var box = el.querySelector('.pl-savedview'); if (!box || !savedLoaded) return;
+        if (OPEN) {
+            var pl = SAVED.filter(function (x) { return x.id === OPEN; })[0], trk = box.querySelector('.pl-trk');
+            if (!pl || !trk) return;
+            var parts = trkParts(pl, trackOf(pl));
+            var okT = ISLV.morph(trk.querySelector('.pl-tiles'), parts.tiles, 'tk:'), body = trk.querySelector('.pl-htbl tbody');
+            var okH = !body || ISLV.morph(body, '<table><tbody>' + parts.hrows + '</tbody></table>', 'h:');
+            if (!okT || !okH) paintSaved();
+            return;
+        }
+        var res = box.querySelector('.pl-mpres');
+        if (res && !ISLV.morph(res, mpResHtml(mpRows()))) paintMpRes(res);
     }
 
     // ── trading accounts (is-broker.js): what the accounts page needs from the planner ──

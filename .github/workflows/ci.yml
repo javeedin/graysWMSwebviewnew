@@ -91,6 +91,8 @@ jobs:
         run: node internetsearch/tests/is-hedge-engine.test.js
       - name: Internet Search trading accounts (broker catalog, holdings of every broker, holdings files, plan vs account, Kite basket)
         run: node internetsearch/tests/is-broker-engine.test.js
+      - name: Internet Search live prices (market hours in IST, the refresh schedule, quote merge, Yahoo answers, Nifty now, today's change, the price source)
+        run: node internetsearch/tests/is-live.test.js
       - name: Cancel rules (same lines as the Shipping Agent; one file for the WMS and WMS 2.0)
         run: cmp wms/cancel-rules.js wms2/w2-cancel-rules.js && node wms2/tests/cancel-rules.test.js && node wms2/tests/premortem.test.js && node wms/tests/alert-rules.test.js && node wms/tests/debrief-engine.test.js
       - name: Field Apps (POS engine on the Order Pad engine; the built POS bundle is up to date)

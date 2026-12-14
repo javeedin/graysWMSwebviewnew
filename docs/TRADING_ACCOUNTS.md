@@ -151,6 +151,42 @@ want the planner to see your latest holdings.
 - **Holdings the planner does not follow** (no call, cannot be planned): *Follow* adds them to the
   Sectors tab as a theme *My holdings*, so they get prices and calls.
 
+## Live prices — Refresh and Auto-refresh
+
+My plans, an opened plan and the Trading accounts page have the same controls at the top:
+**Refresh** (read the prices now), **Auto-refresh** (Off · every second · 5 s · 15 s · 30 s · 1 min ·
+5 min · 15 min, remembered on this PC), a status pill (LIVE · source · time, and Nifty now) and a
+sources button. The worth, profit, *vs Nifty*, *today* and the holdings' prices change in place, with
+a short green / red flash — the page is not redrawn, so the scroll, the search box and the row order
+stay as they are.
+
+Where the prices come from (sources button → *Automatic* picks the first that works):
+
+| Source | Prices | Every second | Cost |
+|---|---|---|---|
+| Upstox | quotes (`/v3/market-quote/ltp`) | stream (market-data feed v3) | free with the API |
+| FYERS | quotes (`/data/quotes`) | quote calls every second | free with the API |
+| Angel One | quotes (`/market/v1/quote`) | SmartStream | free with SmartAPI — sign in once more so the app gets the feed token |
+| Dhan | quotes (`/v2/marketfeed/ohlc`) | live market feed | the Data API add-on |
+| Zerodha | quotes (`/quote/ohlc`) | Kite ticker | the Kite Connect plan (₹500 a month) — the free Personal plan has no prices |
+| ICICI Direct | — | — | Breeze answers one stock per call, so Yahoo is used |
+| Yahoo (no account) | spark / chart | every 5 seconds at most | free; may lag the exchange by a few minutes |
+
+How every-second prices work: the **app** (never the page) asks the broker for the last traded price
+of every stock on screen and Nifty in one call — at most one call a second per account (Kite and
+Dhan allow one). With *every second* and a broker that streams, the app opens the broker's
+market-data stream once and keeps the last price of each stock as trades happen; the page reads it
+every second. If no price comes through in 15 seconds, or the broker refuses the stream, the page
+switches to quote calls every second by itself (the pill's tooltip says why). Upstox, Angel One and
+Dhan name stocks by their own keys: the app downloads each broker's list of instruments once a day
+into `%APPDATA%\GraysWMS\Brokers\master_<broker>.json`.
+
+Prices are read only while one of those pages is on screen, the window is visible and the market is
+open (Mon–Fri 9:15–15:30 IST; NSE holidays are not known — prices simply do not change then), unless
+*Keep refreshing when the market is closed* is ticked. **Refresh** always reads once. While prices
+are live, amounts are shown in full rupees (₹10,17,145) so every tick shows, and paper trades
+(buy, sell, rebalance) use the live price — the dialog says which price and when.
+
 ## Troubleshooting
 
 | You see | Do this |
@@ -162,6 +198,9 @@ want the planner to see your latest holdings.
 | *Saved, but … refused the key / token* | The key or token was mistyped or has expired; edit the account and paste it again. |
 | *Update the app to sign in to a broker* | The WMS app is older than this page; files still work. |
 | A stock shows *not followed* | Use **Follow** in the holdings banner. |
+| The pill says *Yahoo* although an account is connected | Hover the pill: the account said no (e.g. Zerodha's Personal plan has no prices, Dhan's Data API is off) or its session ended. |
+| *LIVE* but the stream failed | The tooltip names the reason; quote calls every second carry on. Angel One: sign in once more. |
+| Nothing refreshes | The market is closed or the window is hidden — see the pill; tick *Keep refreshing when the market is closed*, or press **Refresh**. |
 
 **API log** (on the accounts page) lists every call made to a broker — time, account, what, status,
 duration, size, error — never the answers or the keys.
