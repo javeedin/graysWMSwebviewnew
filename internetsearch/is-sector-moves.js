@@ -566,7 +566,7 @@ var ISXM = (function () {
                 SHIFTNEWS[id] = saved;
                 NEWS.put(saved);
                 return saved;
-            }, function (e) { return row || { error: e.message, items: [] }; });
+            }).then(null, function (e) { return row || { error: e.message, items: [] }; });
         });
     }
     function paintShiftNews(box, res) {

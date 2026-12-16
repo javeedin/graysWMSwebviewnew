@@ -191,7 +191,8 @@ var ISX = (function () {
                 var hi = H[sec.idx[i]];
                 if (hi && hi.s && hi.s.d.length > 210) { c = X.alignTo(days, hi.s); src = 'index'; sym = sec.idx[i]; break; }
             }
-            if (!c && members.length >= 3) { c = X.basketIndex(members.map(function (m) { return m.c; })); src = 'basket'; }
+            // your own themes (My picks, My holdings) may hold one or two stocks: their basket is the stocks themselves
+            if (!c && members.length >= (sec.g === 'custom' ? 1 : 3)) { c = X.basketIndex(members.map(function (m) { return m.c; })); src = 'basket'; }
             if (!c) { RES[sec.k] = { sec: sec, A: null, src: '', nMem: members.length }; return; }
             var A = null;
             try { A = X.analyse({ days: days, bench: bench, c: c, members: members, B: BP }, { live: true, rrg: S.rrg, tail: S.tail }); } catch (e) { A = null; }
@@ -1095,8 +1096,37 @@ var ISX = (function () {
         return refresh(false).then(function () { return keys; });
     }
 
+    /**
+     * Follow single stocks (the planner's search for any NSE stock): they join the theme `name` (default "My picks") while it has
+     * room (15), else a new one; their prices are read at once — after the read in progress, when there is one. → {added, keys}.
+     */
+    function follow(syms, name) {
+        name = (name || 'My picks').slice(0, 40);
+        var list = E.uniq((syms || []).map(function (s) { s = String(s || '').trim().toUpperCase(); return !s ? '' : /\.(NS|BO)$/.test(s) ? s : s + '.NS'; }).filter(Boolean));
+        var have = {}; sectors().forEach(function (sec) { (sec.basket || []).forEach(function (b) { have[b.s] = 1; }); });
+        list = list.filter(function (s) { return !have[s]; });
+        if (!list.length) return Promise.resolve({ added: [], keys: [] });
+        var keys = [], rest = list.slice();
+        (S.custom || []).forEach(function (sec) {
+            if (sec.n !== name || !rest.length) return;
+            while (rest.length && sec.basket.length < 15) { var s = rest.shift(); sec.basket.push({ s: s, n: s.replace(/\.(NS|BO)$/, '') }); }
+            keys.push(sec.k);
+        });
+        for (var i = 0; i < rest.length; i += 15) {
+            var k = 'c_' + E.uid('');
+            S.custom.push({ k: k, n: name, short: name.replace(/\s+/g, '').slice(0, 8), g: 'custom', idx: [], q: name + ' stocks India', basket: rest.slice(i, i + 15).map(function (s) { return { s: s, n: s.replace(/\.(NS|BO)$/, '') }; }),
+                drivers: [], catalysts: ['Stocks you picked in the Buy & sell planner — followed so they have prices and a call'], risks: ['Small baskets swing more than the market'] });
+            keys.push(k);
+        }
+        save();
+        function idle() { return busy ? new Promise(function (r) { setTimeout(r, 700); }).then(idle) : Promise.resolve(); }
+        return idle().then(function () { return refresh(false); }).then(function () { return { added: list, keys: E.uniq(keys) }; });
+    }
+    /** Is this symbol in any sector basket or theme of yours? */
+    function follows(sym) { return sectors().some(function (sec) { return (sec.basket || []).some(function (b) { return b.s === sym; }); }); }
+
     return {
-        mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground, addTheme: addTheme,
+        mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground, addTheme: addTheme, follow: follow, follows: follows,
         aiCard: aiCard, running: running, ticking: ticking, sectors: sectors, secOf: secOf, mounted: function () { return !!el; },
         state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY, DRV: DRV, pxMode: pxMode, OUTLOOKS: OUTLOOKS, BRIEF: BRIEF }; }
     };

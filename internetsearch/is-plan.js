@@ -88,6 +88,102 @@ var ISPL = (function () {
     function candOf(sym) { var D = data(); return D && D.ready ? D.cands.filter(function (c) { return c.sym === sym; })[0] : null; }
     function secInfo(k) { var D = data(); return D && D.ready ? D.secs.filter(function (s) { return s.k === k; })[0] : null; }
 
+    // ─────────────── finding a stock: the followed ones (they have a call), then any NSE / BSE share (Yahoo search) ───────────────
+    /** "NSE:LT", "NSE LT", "BSE-500510", "lt.ns" → the company part of what was typed. */
+    function cleanQ(t) {
+        var s = String(t || '').trim().replace(/\s+/g, ' ');
+        var m = s.match(/^(?:NSE|BSE|NSI|BOM)\s*[:\-\s]\s*(.+)$/i);
+        if (m && m[1].trim()) s = m[1].trim();
+        return s.replace(/\.(NS|BO)$/i, '').trim();
+    }
+    /** The followed stocks (Sectors tab: prices + a call) that match every word typed, exact code first, then by score. */
+    function localHits(t, skip) {
+        var D = data(), q = cleanQ(t).toLowerCase(), words = q.split(' ').filter(Boolean);
+        if (!D || !D.ready || !words.length) return [];
+        return D.cands.filter(function (c) {
+            if (skip && skip(c.sym)) return false;
+            var hay = (c.n + ' ' + code(c.sym) + ' ' + c.sn).toLowerCase();
+            return words.every(function (w) { return hay.indexOf(w) >= 0; });
+        }).sort(function (a, b) { var ea = code(a.sym).toLowerCase() === q ? 1 : 0, eb = code(b.sym).toLowerCase() === q ? 1 : 0; return eb - ea || (b.score || 0) - (a.score || 0); });
+    }
+    var SQ = {};
+    /** Shares listed on NSE (.NS) — and BSE (.BO) when the company has no NSE line in the answer — from Yahoo's search, kept 10 min. */
+    function webHits(t) {
+        var q = cleanQ(t), k = q.toLowerCase();
+        if (q.length < 2) return Promise.resolve([]);
+        if (SQ[k] && Date.now() - SQ[k].at < 600000) return Promise.resolve(SQ[k].v);
+        return C.getJson('https://query2.finance.yahoo.com/v1/finance/search?quotesCount=15&newsCount=0&listsCount=0&enableFuzzyQuery=true&q=' + encodeURIComponent(q), { timeoutS: 10 }).then(function (j) {
+            var eq = (j.quotes || []).filter(function (x) { return x.symbol && /\.(NS|BO)$/i.test(x.symbol) && (!x.quoteType || x.quoteType === 'EQUITY'); })
+                .map(function (x) { var sym = String(x.symbol).toUpperCase(); return { sym: sym, n: String(x.shortname || x.longname || sym).slice(0, 48), exch: /\.NS$/.test(sym) ? 'NSE' : 'BSE' }; });
+            var nse = {}; eq.forEach(function (x) { if (x.exch === 'NSE') nse[x.n.toLowerCase()] = 1; });
+            var v = eq.filter(function (x) { return x.exch === 'NSE' || !nse[x.n.toLowerCase()]; }).sort(function (a, b) { return (a.exch === 'NSE' ? 0 : 1) - (b.exch === 'NSE' ? 0 : 1); });
+            SQ[k] = { at: Date.now(), v: v };
+            return v;
+        });
+    }
+    /**
+     * A search box for stocks: the followed ones at once, then any NSE / BSE share from Yahoo (followed on pick, so they get prices and a call).
+     * o = {placeholder, skip(sym) → true to hide, pick(item) — item {sym, n, cand (followed) | web: true}, focus}
+     */
+    function searchBox(host, o) {
+        o = o || {};
+        host.innerHTML = '<div class="pl-ssearch"><input class="pl-in pl-sq" placeholder="' + esc(o.placeholder || 'Find any NSE stock — name or code, e.g. Larsen, LT, NSE:IRCTC') + '" autocomplete="off" spellcheck="false"><div class="pl-sugg" hidden></div></div>';
+        var q = host.querySelector('.pl-sq'), sg = host.querySelector('.pl-sugg'), seq = 0, t = null, items = [], cur = -1;
+        function row(it, i) {
+            var c = it.cand;
+            if (c) return '<div data-i="' + i + '"><b>' + esc(c.n) + '</b> <span class="muted">' + esc(code(c.sym)) + ' · ' + esc(c.sn) + '</span><span class="sp"></span>' + callChip(c.call) + '<small>' + c.score + '</small></div>';
+            var fol = window.ISX && ISX.follows && ISX.follows(it.sym);
+            return '<div data-i="' + i + '" class="pl-sgw"><b>' + esc(it.n) + '</b> <span class="muted">' + esc(code(it.sym)) + ' · ' + it.exch + '</span><span class="sp"></span><small class="pl-sgn">' + (fol ? '<i class="fas fa-circle-notch fa-spin"></i> reading its prices' : '<i class="fas fa-plus"></i> add — its prices and call are read') + '</small></div>';
+        }
+        function paint(loc, web, busy, err) {
+            items = loc.map(function (c) { return { sym: c.sym, n: c.n, cand: c }; }).concat(web.map(function (w) { return Object.assign({ web: true }, w); }));
+            cur = items.length ? 0 : -1;
+            var html = loc.length ? '<div class="pl-sgh">Followed — with a call today</div>' + loc.map(function (c, i) { return row(items[i], i); }).join('') : '';
+            if (web.length) html += '<div class="pl-sgh">More NSE / BSE shares</div>' + web.map(function (w, j) { return row(items[loc.length + j], loc.length + j); }).join('');
+            if (busy) html += '<div class="pl-sgh muted"><i class="fas fa-circle-notch fa-spin"></i> searching every NSE share…</div>';
+            if (err) html += '<div class="pl-sgh pl-bad">' + esc(err) + '</div>';
+            if (!html) html = '<div class="pl-sgh muted">No share matches “' + esc(cleanQ(q.value)) + '”</div>';
+            sg.innerHTML = html; sg.hidden = false; mark();
+            each(sg, '[data-i]', function (d) { d.onmousedown = function (e) { e.preventDefault(); choose(+d.getAttribute('data-i')); }; });
+        }
+        function mark() { each(sg, '[data-i]', function (d) { d.classList.toggle('on', +d.getAttribute('data-i') === cur); }); }
+        function choose(i) {
+            var it = items[i]; if (!it) return;
+            q.value = ''; sg.hidden = true; items = [];
+            if (o.pick) o.pick(it);
+            q.focus();
+        }
+        q.oninput = function () {
+            var v = q.value, my = ++seq; clearTimeout(t);
+            if (!cleanQ(v)) { sg.hidden = true; return; }
+            var loc = localHits(v, o.skip).slice(0, 8), have = {};
+            loc.forEach(function (c) { have[c.sym] = 1; });
+            paint(loc, [], cleanQ(v).length >= 2);
+            if (cleanQ(v).length < 2) return;
+            t = setTimeout(function () {
+                webHits(v).then(function (w) {
+                    if (my !== seq) return;
+                    paint(loc, w.filter(function (x) { return !have[x.sym] && !candOf(x.sym) && !(o.skip && o.skip(x.sym)); }).slice(0, 8), false);
+                }, function (e) { if (my === seq) paint(loc, [], false, 'The NSE search did not answer (' + e.message + ') — only the followed stocks are shown'); });
+            }, 280);
+        };
+        q.onkeydown = function (e) {
+            if (sg.hidden || !items.length) { if (e.key === 'Escape' && q.value) { q.value = ''; e.stopPropagation(); } return; }
+            if (e.key === 'ArrowDown') { e.preventDefault(); cur = Math.min(items.length - 1, cur + 1); mark(); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); cur = Math.max(0, cur - 1); mark(); }
+            else if (e.key === 'Enter') { e.preventDefault(); if (cur >= 0) choose(cur); }
+            else if (e.key === 'Escape') { e.stopPropagation(); sg.hidden = true; }
+        };
+        q.onblur = function () { setTimeout(function () { sg.hidden = true; }, 150); };
+        if (o.focus) setTimeout(function () { q.focus(); }, 0);
+        return q;
+    }
+    /** A share that is not followed yet: it joins Sectors › My picks so the Sectors tab reads its prices and gives it a call. */
+    function followStock(sym) {
+        if (!window.ISX || !ISX.follow) return Promise.reject(new Error('The Sectors tab is not ready'));
+        return ISX.follow([sym]).then(function (r) { DATA = null; return r; });
+    }
+
     // ─────────────── the inputs ───────────────
     function inputs() {
         var amount = P.parseAmount(S.amount), target = P.parseTarget(S.target, amount), years = +S.years, monthly = S.monthly ? P.parseAmount(S.monthly) : 0;
@@ -244,9 +340,10 @@ var ISPL = (function () {
         el.innerHTML =
             '<div class="pl">' +
             '<div class="mk-top"><div class="mk-title"><i class="fas fa-sack-dollar"></i> Buy &amp; sell planner</div><span class="mk-status pl-status"></span><span class="sp"></span>' +
-            '<div class="seg pl-views"><button data-v="plan"><i class="fas fa-wand-magic-sparkles"></i> Plan</button><button data-v="saved"><i class="fas fa-folder-open"></i> My plans <span class="pl-savedn"></span></button>' +
+            '<div class="seg pl-views">' + (window.ISPW ? '<button data-v="new" class="pl-vnew" title="A new plan in three steps: sectors &amp; stocks, your goal, preview &amp; save"><i class="fas fa-plus"></i> New plan</button>' : '') + '<button data-v="plan" title="The planner on one page — every choice, what-ifs, boosters, hedges and the backtest"><i class="fas fa-wand-magic-sparkles"></i> Plan</button><button data-v="saved"><i class="fas fa-folder-open"></i> My plans <span class="pl-savedn"></span></button>' +
                 (window.ISBK ? '<button data-v="accts" title="Your demat / trading accounts: holdings next to your plans"><i class="fas fa-building-columns"></i> Trading accounts <span class="pl-acctn"></span></button>' : '') + '</div>' +
             '<button class="btn pl-set" title="Tax rates, selling costs, interest on cash"><i class="fas fa-sliders"></i> Tax &amp; costs</button></div>' +
+            '<div class="pl-wizview" hidden></div>' +
             '<div class="pl-planview"><div class="pl-grid"><div class="sx-card pl-form"></div><div class="pl-out"></div></div></div>' +
             '<div class="pl-savedview" hidden></div>' +
             '<div class="pl-acctview" hidden></div>' +
@@ -260,6 +357,7 @@ var ISPL = (function () {
         C.wireLinks(el);
         if (window.ISBK) ISBK.init(brokerApi());
         if (window.ISLV) { ISLV.watch('plans', liveSyms); ISLV.on(liveTick); }
+        if (window.ISPW) ISPW.init(el.querySelector('.pl-wizview'), wizApi());
         setView(view);
         loadSaved().then(function () { paintSavedN(); if (view === 'saved') paintSaved(); if (window.ISBK) ISBK.onPlans(); });
         onShow();
@@ -283,6 +381,7 @@ var ISPL = (function () {
             if (S.ran && !RES) run(true);
             else if (RES && !RES.empty && RES.D.key !== D.key) refreshQuietly(D);
             if (view === 'saved') paintSaved();
+            if (window.ISPW) ISPW.onData();
         }, 700);
     }
     function planSig(r) { return r && !r.empty ? r.picks.map(function (p, k) { return p.sym + ':' + Math.round(r.alloc.w[k] * 200); }).join(',') + '|' + Math.round(r.sim.pHit * 50) : ''; }
@@ -298,6 +397,8 @@ var ISPL = (function () {
         view = v;
         each(el, '.pl-views [data-v]', function (b) { b.classList.toggle('on', b.getAttribute('data-v') === v); });
         el.querySelector('.pl-planview').hidden = v !== 'plan';
+        el.querySelector('.pl-wizview').hidden = v !== 'new';
+        if (v === 'new' && window.ISPW) ISPW.show();
         el.querySelector('.pl-savedview').hidden = v !== 'saved';
         el.querySelector('.pl-acctview').hidden = v !== 'accts';
         if (v === 'saved') paintSaved();
@@ -460,20 +561,18 @@ var ISPL = (function () {
             });
             return;
         }
-        box.innerHTML = '<div class="pl-ssearch"><input class="pl-in pl-sq" placeholder="Find a stock — name, code or sector" autocomplete="off"><div class="pl-sugg" hidden></div></div>' +
-            '<div class="pl-chips">' + S.stocks.map(function (s) { var c = candOf(s); return '<span class="pl-chip on">' + esc(c ? c.n : code(s)) + (c ? ' ' + callChip(c.call) : '') + ' <a href="#" data-rm="' + esc(s) + '" title="Remove">✕</a></span>'; }).join('') + '</div>' +
-            '<small class="pl-hint">' + (S.stocks.length ? S.stocks.length + ' picked — the planner decides how much in each' : 'Pick the stocks; the planner sizes them and simulates the plan') + '</small>';
-        var q = box.querySelector('.pl-sq'), sg = box.querySelector('.pl-sugg');
-        q.oninput = function () {
-            var t = q.value.trim().toLowerCase();
-            if (!t) { sg.hidden = true; return; }
-            var hits = D.cands.filter(function (c) { return S.stocks.indexOf(c.sym) < 0 && (c.n.toLowerCase().indexOf(t) >= 0 || code(c.sym).toLowerCase().indexOf(t) >= 0 || c.sn.toLowerCase().indexOf(t) >= 0); })
-                .sort(function (a, b) { return b.score - a.score; }).slice(0, 8);
-            sg.hidden = !hits.length;
-            sg.innerHTML = hits.map(function (c) { return '<div data-add="' + esc(c.sym) + '"><b>' + esc(c.n) + '</b> <span class="muted">' + esc(code(c.sym)) + ' · ' + esc(c.sn) + '</span><span class="sp"></span>' + callChip(c.call) + '<small>' + c.score + '</small></div>'; }).join('');
-            each(sg, '[data-add]', function (d) { d.onmousedown = function (e) { e.preventDefault(); S.stocks.push(d.getAttribute('data-add')); save(); paintPick(); var nq = el.querySelector('.pl-sq'); if (nq) nq.focus(); }; });
-        };
-        q.onblur = function () { setTimeout(function () { sg.hidden = true; }, 150); };
+        box.innerHTML = '<div class="pl-sbox"></div>' +
+            '<div class="pl-chips">' + S.stocks.map(function (s) { var c = candOf(s); return '<span class="pl-chip on">' + esc(c ? c.n : code(s)) + (c ? ' ' + callChip(c.call) : ' <small><i class="fas fa-circle-notch fa-spin"></i> reading prices</small>') + ' <a href="#" data-rm="' + esc(s) + '" title="Remove">✕</a></span>'; }).join('') + '</div>' +
+            '<small class="pl-hint">' + (S.stocks.length ? S.stocks.length + ' picked — the planner decides how much in each' : 'Pick the stocks — any NSE share; the planner sizes them and simulates the plan') + '</small>';
+        searchBox(box.querySelector('.pl-sbox'), {
+            skip: function (sym) { return S.stocks.indexOf(sym) >= 0; },
+            pick: function (it) {
+                if (S.stocks.indexOf(it.sym) < 0) S.stocks.push(it.sym);
+                save(); paintPick(); paintHints();
+                var nq = el.querySelector('.pl-sq'); if (nq) nq.focus();
+                if (it.web) followStock(it.sym).then(function () { paintPick(); C.toast(candOf(it.sym) ? it.n + ' — prices read, it has a call now' : it.n + ': no prices from Yahoo yet — it is tried again later', candOf(it.sym) ? 'ok' : 'err'); }, function (e) { C.toast(e.message, 'err'); });
+            }
+        });
         each(box, '[data-rm]', function (a) { a.onclick = function (e) { e.preventDefault(); S.stocks = S.stocks.filter(function (x) { return x !== a.getAttribute('data-rm'); }); save(); paintPick(); }; });
     }
     function stockPreview(D, k, one) {
@@ -559,7 +658,7 @@ var ISPL = (function () {
             '<text x="50%" y="46%" text-anchor="middle" dominant-baseline="central" font-size="' + Math.round(size * 0.24) + '" font-weight="800" fill="#0f172a">' + Math.round(p * 100) + '%</text>' +
             '<text x="50%" y="68%" text-anchor="middle" dominant-baseline="central" font-size="' + Math.round(size * 0.095) + '" fill="#64748b">chance</text></svg>';
     }
-    function holdFor() { return RES.sim.holdFor(+S.conf || 0.6); }
+    function holdFor(r) { return (r || RES).sim.holdFor(+S.conf || 0.6); }
     /** The value the portfolio has to reach on your date: what you put in + the profit (grossed up for tax and costs when the goal is after tax). */
     function goalValue(r) {
         r = r || RES;
@@ -1255,16 +1354,17 @@ var ISPL = (function () {
     }
     function paintSavedN() { var n = el && el.querySelector('.pl-savedn'); if (n) n.textContent = SAVED.length ? '(' + SAVED.length + ')' : ''; }
     /** A saved plan made from the plan on screen (not stored yet). */
-    function planFromRes(name) {
-        var i = RES.inp, s = RES.sim, hf = holdFor(), def = inr(i.amount) + ' → +' + inr(i.target) + ' in ' + P.months(RES.need.n) + ' · ' + (P.RISK[i.risk] || {}).n;
+    function planFromRes(name, r0) {
+        var RES = r0 || curRes(), i = RES.inp, s = RES.sim, hf = holdFor(RES), def = inr(i.amount) + ' → +' + inr(i.target) + ' in ' + P.months(RES.need.n) + ' · ' + (P.RISK[i.risk] || {}).n;
         var mix = {}; RES.picks.forEach(function (p, k) { if (RES.alloc.w[k] > 0) mix[p.sym] = RES.alloc.w[k]; });
-        var src = S.src && S.src.acct ? S.src : null;
+        var src = !r0 && S.src && S.src.acct ? S.src : null;
         return { id: 'pl' + Date.now().toString(36), name: name || def, created: Date.now(), status: 'PLANNED',
             p: { acct: src ? src.acct : undefined, inp: RES.inp, start: RES.start, need: RES.need, verdict: RES.verdict.k, pHit: s.pHit, holdFor: hf, conf: +S.conf || 0.6, M: s.M, H: s.H,
-                bands: s.bands, hit: s.hit, invested: s.invested, amount: i.amount, monthly: i.monthly, target: i.target, goalAdd: goalValue() - RES.need.invested, mkt: RES.mkt.k, cash: RES.orders.cash,
+                bands: s.bands, hit: s.hit, invested: s.invested, amount: i.amount, monthly: i.monthly, target: i.target, goalAdd: goalValue(RES) - RES.need.invested, mkt: RES.mkt.k, cash: RES.orders.cash,
                 mix: mix, share: 1 - RES.alloc.cash, rev: 0,
                 holdings: RES.picks.map(function (p, k) { var o = RES.orders.rows.filter(function (r) { return r.sym === p.sym; })[0]; return { sym: p.sym, n: p.n, k: p.k, sn: p.sn, w: RES.alloc.w[k], qty: o ? o.qty : 0, price: p.price, buy: p.price, exit: RES.exits[k], call0: p.call.k, booster: !!p.booster }; }).filter(function (h) { return h.w > 0; }) } };
     }
+    function curRes() { return RES; }
     /** The plan's mix {sym: share} (p.target is the profit goal in rupees). */
     function mixOf(p) { return p.mix || {}; }
     function savePlanDialog() {
@@ -1396,8 +1496,8 @@ var ISPL = (function () {
     }
 
     // ── confirming the buy: paper (the last close) or real (your prices) — the plan is locked ──
-    /** pre = {sym: {qty, price}} — what your trading account shows (the shares and the average cost), used instead of the planned ones. */
-    function confirmBuy(pl, kind, isNew, pre) {
+    /** pre = {sym: {qty, price}} — what your trading account shows (the shares and the average cost), used instead of the planned ones; onDone(pl) after the confirm. */
+    function confirmBuy(pl, kind, isNew, pre, onDone) {
         var p = pl.p, paper = kind === 'paper', day = today(), mix = mixOf(p);
         pre = !paper && pre ? pre : null;
         var rows = p.holdings.map(function (h) {
@@ -1455,6 +1555,7 @@ var ISPL = (function () {
                     if (isNew && S.src) { S.src = null; save(); }
                     (isNew ? addPlan(pl) : persistPlan(pl)).then(function () { C.toast((paper ? 'Paper trade started' : 'Bought') + ' — the plan is locked', 'ok'); });
                     OPEN = pl.id; setView('saved');
+                    if (onDone) onDone(pl);
                 }
             }]
         });
@@ -1603,6 +1704,7 @@ var ISPL = (function () {
     }
     function planAgain(pl) {
         var i = pl.p.inp;
+        if (i.wiz && window.ISPW) { ISPW.load(i, pl.name); setView('new'); return; }
         S.amount = P.inr(i.amount, true).replace('₹', ''); S.target = P.inr(i.target, true).replace('₹', ''); S.years = i.years; S.monthly = i.monthly ? P.inr(i.monthly, true).replace('₹', '') : '';
         S.risk = i.risk; S.market = i.market; S.mode = i.mode || 'auto'; S.sectors = i.mode === 'one' ? [] : (i.sectors || []).slice(); S.sector1 = i.mode === 'one' ? (i.sectors || [])[0] || '' : S.sector1;
         S.stocks = (i.stocks || []).slice(); S.exclude = (i.exclude || []).slice(); S.add = (i.add || []).slice(); S.boost = Object.assign({}, i.boost); S.locks = Object.assign({}, i.locks); S.afterTax = !!i.afterTax;
@@ -1652,15 +1754,16 @@ var ISPL = (function () {
         if (OPEN) { paintTracker(box); return; }
         if (!savedLoaded) { box.innerHTML = '<div class="sx-card"><i class="fas fa-circle-notch fa-spin"></i> Loading your plans…</div>'; return; }
         if (!SAVED.length) {
-            box.innerHTML = '<div class="sx-card pl-intro"><h3><i class="fas fa-folder-open"></i> No saved plans yet</h3><p>Make a plan, then <b>Paper trade this plan</b> to test it with paper money day by day, or <b>Save &amp; track</b> it. A bought plan is locked: only trades change it — sell, add money, rebalance — and My plans shows whether you are ahead of the plan, the same money in Nifty, and which stocks to sell.</p>' +
+            box.innerHTML = '<div class="sx-card pl-intro"><h3><i class="fas fa-folder-open"></i> No saved plans yet</h3>' + (window.ISPW ? '<p><button class="btn btn-primary pl-mpnew"><i class="fas fa-plus"></i> New plan</button> <span class="muted">three steps: sectors &amp; stocks, your goal, preview &amp; save</span></p>' : '') + '<p>Make a plan, then <b>Paper trade this plan</b> to test it with paper money day by day, or <b>Save &amp; track</b> it. A bought plan is locked: only trades change it — sell, add money, rebalance — and My plans shows whether you are ahead of the plan, the same money in Nifty, and which stocks to sell.</p>' +
                 (window.ISBK ? '<p>Already hold shares with a broker? <a href="#" class="pl-goacct">Connect your trading account</a> and make a plan from your holdings.</p>' : '') + '<p class="muted">' + esc(DB.note || '') + '</p></div>';
             var ga = box.querySelector('.pl-goacct'); if (ga) ga.onclick = function (e) { e.preventDefault(); setView('accts'); };
+            var nb0 = box.querySelector('.pl-mpnew'); if (nb0) nb0.onclick = function () { newPlan(); };
             return;
         }
         var R0 = mpRows(), cnt = { all: R0.all.length };
         R0.all.forEach(function (r) { cnt[r.kind] = (cnt[r.kind] || 0) + 1; });
         var accts = window.ISBK ? ISBK.list() : [];
-        box.innerHTML = '<div class="pl-mpbar">' +
+        box.innerHTML = '<div class="pl-mpbar">' + (window.ISPW ? '<button class="btn sm btn-primary pl-mpnew" title="A new plan in three steps: sectors &amp; stocks, your goal, preview &amp; save"><i class="fas fa-plus"></i> New plan</button>' : '') +
             '<div class="pl-mpk">' + KINDS.filter(function (k) { return k.k === 'all' || cnt[k.k]; }).map(function (k) { return '<button class="pl-chip' + (S.mp.kind === k.k ? ' on' : '') + '" data-mk="' + k.k + '">' + esc(k.n) + ' <b>' + (cnt[k.k] || 0) + '</b></button>'; }).join('') + '</div>' +
             '<label class="pl-mpq"><i class="fas fa-magnifying-glass"></i><input class="pl-in" placeholder="Find a plan or a stock" value="' + esc(S.mp.q || '') + '"></label>' +
             (accts.length ? '<select class="pl-in pl-mpa" title="Trading account"><option value="">Every account</option>' + accts.map(function (a) { return '<option value="' + esc(a.id) + '"' + (S.mp.acct === a.id ? ' selected' : '') + '>' + esc(a.label) + '</option>'; }).join('') + '<option value="-"' + (S.mp.acct === '-' ? ' selected' : '') + '>No account linked</option></select>' : '') +
@@ -1671,6 +1774,7 @@ var ISPL = (function () {
             '<div class="seg pl-mpv" role="tablist" aria-label="View"><button data-mv="cards" class="' + (S.mp.view !== 'list' ? 'on' : '') + '" title="Card view"><i class="fas fa-grip"></i> Cards</button><button data-mv="list" class="' + (S.mp.view === 'list' ? 'on' : '') + '" title="List view"><i class="fas fa-list"></i> List</button></div>' +
             '</div><div class="pl-mpres"></div>';
         function repaint() { save(); paintMpRes(box.querySelector('.pl-mpres')); }
+        var nb = box.querySelector('.pl-mpnew'); if (nb) nb.onclick = function () { newPlan(); };
         each(box, '[data-mk]', function (b) { b.onclick = function () { S.mp.kind = b.getAttribute('data-mk'); each(box, '[data-mk]', function (x) { x.classList.toggle('on', x === b); }); repaint(); }; });
         each(box, '[data-mv]', function (b) { b.onclick = function () { S.mp.view = b.getAttribute('data-mv'); each(box, '[data-mv]', function (x) { x.classList.toggle('on', x === b); }); repaint(); }; });
         var qi = box.querySelector('.pl-mpq input'), qt = null;
@@ -2000,6 +2104,40 @@ var ISPL = (function () {
             fromHoldings: fromHoldings
         };
     }
+    /** New plan (is-plan-wizard.js): the wizard on screen, with a draft when one is open (Start over in the wizard). */
+    function newPlan() { setView('new'); }
+    /** How often Nifty itself grew `rate` a year over `years` (its long history) → {share, p50, p90, from, years} or null; cb when it is read. */
+    function realityOf(rate, years, cb) {
+        var yr = Math.max(1, Math.round(years));
+        if (REAL.years === yr && REAL.rc && REAL.rc.n) return { share: REAL.rc.share(rate), p50: REAL.rc.p50, p90: REAL.rc.p90, from: REAL.from, years: yr };
+        if (REAL.loading || !window.ISXS || !ISXS.benchLong || !(window.ISX && ISX.mounted && ISX.mounted())) return null;
+        REAL.loading = ISXS.benchLong(Math.max(10, yr + 6)).then(function (sr) {
+            REAL.loading = null;
+            if (!sr || !sr.d || sr.d.length < 300) return;
+            REAL.rc = P.rollingCagr(sr.d, sr.c, yr); REAL.years = yr; REAL.from = new Date(sr.d[0] * DAYMS).getUTCFullYear();
+            if (cb) cb();
+        }, function () { REAL.loading = null; });
+        return null;
+    }
+    /** What the New plan wizard (is-plan-wizard.js) uses of the planner: the same data, plan builder, charts, saving and buying. */
+    function wizApi() {
+        return {
+            data: data, build: build, candOf: candOf, secInfo: secInfo, today: today, monthDate: monthDate, dayDate: dayDate, code: code, callChip: callChip, inr: inr, pct: pct,
+            settings: function () { return S; }, taxSet: taxSet, conf: function () { return +S.conf || 0.6; }, cashRate: function () { return S.tax.cashRate / 100; },
+            searchBox: searchBox, followStock: followStock, realityOf: realityOf, goalValue: goalValue, rateTo: rateTo, holdFor: holdFor,
+            drawFan: drawFan, legendHtml: legendHtml, ringSvg: ringSvg, tile: tile, mShort: mShort,
+            planFromRes: planFromRes, addPlan: addPlan, confirmBuy: confirmBuy,
+            open: function (id) { OPEN = id; setView('saved'); }, setView: setView, view: function () { return view; },
+            /** The plan in the one-page planner (what-ifs, boosters, hedges, backtest): the wizard's choices copied there. */
+            toPlanner: function (inp) {
+                S.amount = P.inr(inp.amount, true).replace('₹', ''); S.target = P.inr(inp.target, true).replace('₹', ''); S.years = inp.years; S.monthly = inp.monthly ? P.inr(inp.monthly, true).replace('₹', '') : '';
+                S.risk = inp.risk; S.market = inp.market; S.mode = 'stocks'; S.stocks = inp.stocks.slice(); S.exclude = []; S.add = []; S.boost = {}; S.locks = Object.assign({}, inp.locks || {});
+                S.afterTax = !!inp.afterTax; S.cash = inp.cash != null ? String(Math.round(inp.cash * 1000) / 10) : ''; S.maxStocks = ''; S.src = null;
+                save(); syncForm(); setView('plan'); run();
+                var f = el && el.querySelector('.pl-out'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        };
+    }
     function paintAcctN() {
         var n = el && el.querySelector('.pl-acctn');
         if (n && window.ISBK) { var a = ISBK.list(); n.textContent = a.length ? '(' + a.length + ')' : ''; n.className = 'pl-acctn' + (ISBK.needsSignIn() ? ' warn' : ''); }
@@ -2022,6 +2160,7 @@ var ISPL = (function () {
     return {
         mountLauncher: mountLauncher, onShow: onShow, onData: onData, run: run, applyVariant: applyVariant, paintAcctN: paintAcctN,
         state: function () { return { S: S, RES: RES, VAR: VAR, SAVED: SAVED, OPEN: OPEN, view: view, DATA: DATA, REAL: REAL }; },
+        setView: function (v) { if (el) setView(v); }, newPlan: function () { if (el) newPlan(); },
         _build: build, _inputs: inputs, _persist: function (pl) { return persistPlan(pl); }
     };
 })();
