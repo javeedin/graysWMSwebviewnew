@@ -19,7 +19,7 @@ import sys
 
 
 def main(argv=None):
-    from .config import ServerConfig, home
+    from .config import ServerConfig, home, token_is_legacy
     ap = argparse.ArgumentParser(prog="pipeline_server", description="Gray's WMS pipeline server")
     sub = ap.add_subparsers(dest="cmd")
     i = sub.add_parser("init")
@@ -77,8 +77,8 @@ def main(argv=None):
             if pw:
                 secrets_store.set_secret("fusion", pw)
         token = None
-        if not cfg.api_token_sha256:
-            token = cfg.new_token()
+        if not cfg.api_token_sha256 or token_is_legacy(cfg.api_token_sha256):
+            token = cfg.new_token()  # an older plain-SHA-256 token no longer signs in, so init replaces it
         cfg.save()
         secrets_store.ensure_keys()
         if a.json:
@@ -154,7 +154,7 @@ def main(argv=None):
         cfg.worker_mode = "thread"
         cfg.port = a.port
         cfg.server_name = cfg.server_name or "DEMO"
-        if not cfg.api_token_sha256:
+        if not cfg.api_token_sha256 or token_is_legacy(cfg.api_token_sha256):
             tok = cfg.new_token()
             print(f"Demo API token (console sign-in): {tok}")
         from .app import serve
@@ -165,6 +165,9 @@ def main(argv=None):
     if not cfg.api_token_sha256:
         print("Not set up yet - run:  python -m pipeline_server init")
         return 1
+    if token_is_legacy(cfg.api_token_sha256):
+        print("The API token is stored in an older format and no longer signs in - make a new one:")
+        print("  python -m pipeline_server new-token   (or \"Connect this app\" in the WMS app)")
     from .app import serve
     print(f"Pipeline server {cfg.server_name} on http://{cfg.host}:{cfg.port}  (console: /ui/)")
     serve(cfg)
