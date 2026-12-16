@@ -16,6 +16,33 @@ DEFAULT_PODS = {
 }
 
 
+TOKEN_HASH = "pbkdf2_sha256"
+TOKEN_ITERATIONS = 600_000
+
+
+def hash_token(token: str, iterations: int = TOKEN_ITERATIONS, salt: str = "") -> str:
+    """'pbkdf2_sha256$<iterations>$<salt hex>$<hash hex>' - what config.json keeps instead of the token."""
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", token.encode(), bytes.fromhex(salt), iterations)
+    return f"{TOKEN_HASH}${iterations}${salt}${dk.hex()}"
+
+
+def token_matches(token: str, stored: str) -> bool:
+    """True when the token belongs to the stored hash. An older plain-SHA-256 value never matches:
+    make a new token (`new-token`, or "Connect this app" in the WMS app)."""
+    try:
+        kind, its, salt, _ = (stored or "").split("$")
+        if kind != TOKEN_HASH:
+            return False
+        return hmac.compare_digest(hash_token(token, int(its), salt), stored)
+    except ValueError:
+        return False
+
+
+def token_is_legacy(stored: str) -> bool:
+    return bool(stored) and not stored.startswith(TOKEN_HASH + "$")
+
+
 def home() -> Path:
     """Data folder: PIPELINE_HOME, else <pipeline-server>/data."""
     p = Path(os.environ.get("PIPELINE_HOME") or Path(__file__).resolve().parent.parent / "data")
@@ -86,7 +113,8 @@ class ServerConfig:
     # ── API token ──
     def new_token(self) -> str:
         token = secrets.token_urlsafe(24)
-        self.api_token_sha256 = hashlib.sha256(token.encode()).hexdigest()
+        self.api_token_sha256 = hash_token(token)
+        self._ok_token = ""
         return token
 
     def check_token(self, user: str, token: str) -> bool:
@@ -98,10 +126,16 @@ class ServerConfig:
         return False
 
     def _match(self, user: str, token: str) -> bool:
-        if not self.api_token_sha256:
+        if not self.api_token_sha256 or not token:
             return False
         ok_user = hmac.compare_digest((user or "").encode(), (self.api_user or "").encode())
-        ok_tok = hmac.compare_digest(hashlib.sha256((token or "").encode()).hexdigest(), self.api_token_sha256)
+        # PBKDF2 is slow on purpose; the token accepted last is kept in memory so polling stays cheap
+        cached = getattr(self, "_ok_token", "") or ""
+        if cached and hmac.compare_digest(token.encode(), cached.encode()):
+            return ok_user
+        ok_tok = token_matches(token, self.api_token_sha256)
+        if ok_tok:
+            self._ok_token = token
         return ok_user and ok_tok
 
     def _reload_token(self) -> bool:
@@ -115,6 +149,7 @@ class ServerConfig:
             h = json.loads(p.read_text(encoding="utf-8")).get("api_token_sha256") or ""
             if h and h != self.api_token_sha256:
                 self.api_token_sha256 = h
+                self._ok_token = ""
                 return True
         except (OSError, ValueError):
             pass
