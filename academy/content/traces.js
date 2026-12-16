@@ -1,0 +1,82 @@
+/* Fusion Academy · Follow a document — read-only SQL steps that walk one document through Fusion.
+ * Each step's outputs (columns) become {{KEY}} (numbers) / {{KEY:str}} (strings) for later steps; {{P_X}} is a parameter
+ * (a quoted literal). A step that finds nothing is where the document stopped, unless it is optional.
+ * demo = example rows shown outside the app (clearly marked as example data). */
+ACADEMY.trace({
+    id: 'po', title: 'Purchase order to stock and cost',
+    blurb: 'A purchase order through schedules, receipts, inventory, receipt accounting, costing and the supplier invoice — and where it stopped.',
+    params: [{ n: 'P_PO_NUMBER', l: 'Purchase order number', ph: 'e.g. 10023456' }],
+    steps: [
+        { key: 'S1', name: 'Purchase order', lesson: 'po-orders', outputs: ['PO_HEADER_ID'], what: 'The header: status, type, supplier.', hint: 'No purchase order with this number on this pod — check the number (and the pod in the header).',
+            sql: "SELECT ph.po_header_id, ph.segment1 AS po_number, ph.document_status, ph.type_lookup_code, ph.currency_code,\n       hp.party_name AS supplier, ph.creation_date\nFROM   fusion.po_headers_all ph\nLEFT JOIN fusion.poz_suppliers s ON s.vendor_id = ph.vendor_id\nLEFT JOIN fusion.hz_parties hp ON hp.party_id = s.party_id\nWHERE  ph.segment1 = {{P_PO_NUMBER}}",
+            demo: [{ PO_HEADER_ID: 300000012345, PO_NUMBER: '10023456', DOCUMENT_STATUS: 'OPEN', TYPE_LOOKUP_CODE: 'STANDARD', CURRENCY_CODE: 'MUR', SUPPLIER: 'Island Packaging Ltd', CREATION_DATE: '2026-10-02' }] },
+        { key: 'S2', name: 'Lines and schedules', lesson: 'po-orders', outputs: ['PO_LINE_ID', 'LINE_LOCATION_ID'], what: 'What was ordered, where and when, and how much is received and billed.', hint: 'The order has no lines.',
+            sql: "SELECT pl.po_line_id, pl.line_num, pl.item_description, pl.quantity, pl.unit_price,\n       pll.line_location_id, pll.need_by_date, pll.quantity_received, pll.quantity_billed\nFROM   fusion.po_lines_all pl\nLEFT JOIN fusion.po_line_locations_all pll ON pll.po_line_id = pl.po_line_id\nWHERE  pl.po_header_id IN ({{PO_HEADER_ID}})\nORDER BY pl.line_num",
+            demo: [{ PO_LINE_ID: 300000012400, LINE_NUM: 1, ITEM_DESCRIPTION: 'Carton 40x30x20 printed', QUANTITY: 2000, UNIT_PRICE: 18.5, LINE_LOCATION_ID: 300000012500, NEED_BY_DATE: '2026-10-12', QUANTITY_RECEIVED: 2000, QUANTITY_BILLED: 0 }, { PO_LINE_ID: 300000012401, LINE_NUM: 2, ITEM_DESCRIPTION: 'Shrink film 500 mm', QUANTITY: 40, UNIT_PRICE: 950, LINE_LOCATION_ID: 300000012501, NEED_BY_DATE: '2026-10-12', QUANTITY_RECEIVED: 40, QUANTITY_BILLED: 0 }] },
+        { key: 'S3', name: 'Receiving transactions', lesson: 'po-receiving', outputs: ['RCV_TRANSACTION_ID'], what: 'Receive, inspect, deliver, correct, return.', hint: 'Nothing received against this order yet — the goods have not arrived, or were received against another order.',
+            sql: "SELECT rt.transaction_id AS rcv_transaction_id, rsh.receipt_num, rt.transaction_type, rt.transaction_date,\n       rt.quantity, rt.destination_type_code, rt.parent_transaction_id\nFROM   fusion.rcv_transactions rt\nLEFT JOIN fusion.rcv_shipment_headers rsh ON rsh.shipment_header_id = rt.shipment_header_id\nWHERE  rt.po_line_location_id IN ({{LINE_LOCATION_ID}})\nORDER BY rt.transaction_date, rt.transaction_id",
+            demo: [{ RCV_TRANSACTION_ID: 7001, RECEIPT_NUM: '2045', TRANSACTION_TYPE: 'RECEIVE', TRANSACTION_DATE: '2026-10-11 08:42', QUANTITY: 2000, DESTINATION_TYPE_CODE: 'RECEIVING', PARENT_TRANSACTION_ID: null }, { RCV_TRANSACTION_ID: 7002, RECEIPT_NUM: '2045', TRANSACTION_TYPE: 'DELIVER', TRANSACTION_DATE: '2026-10-11 10:05', QUANTITY: 2000, DESTINATION_TYPE_CODE: 'INVENTORY', PARENT_TRANSACTION_ID: 7001 }, { RCV_TRANSACTION_ID: 7003, RECEIPT_NUM: '2045', TRANSACTION_TYPE: 'RECEIVE', TRANSACTION_DATE: '2026-10-11 08:44', QUANTITY: 40, DESTINATION_TYPE_CODE: 'RECEIVING', PARENT_TRANSACTION_ID: null }, { RCV_TRANSACTION_ID: 7004, RECEIPT_NUM: '2045', TRANSACTION_TYPE: 'DELIVER', TRANSACTION_DATE: '2026-10-11 10:06', QUANTITY: 40, DESTINATION_TYPE_CODE: 'INVENTORY', PARENT_TRANSACTION_ID: 7003 }] },
+        { key: 'S4', name: 'Inventory transactions', lesson: 'inv-txns', outputs: ['TRANSACTION_ID'], what: 'The deliveries that created on-hand.', hint: 'Received but not delivered to stock (standard or inspection routing), or the destination is expense — no inventory transaction.',
+            sql: "SELECT mt.transaction_id, mt.transaction_date, mt.subinventory_code, mt.transaction_quantity, mt.transaction_uom, mt.rcv_transaction_id\nFROM   fusion.inv_material_txns mt\nWHERE  mt.rcv_transaction_id IN ({{RCV_TRANSACTION_ID}})\nORDER BY mt.transaction_date",
+            demo: [{ TRANSACTION_ID: 9100041, TRANSACTION_DATE: '2026-10-11 10:05', SUBINVENTORY_CODE: 'STORES', TRANSACTION_QUANTITY: 2000, TRANSACTION_UOM: 'EA', RCV_TRANSACTION_ID: 7002 }, { TRANSACTION_ID: 9100042, TRANSACTION_DATE: '2026-10-11 10:06', SUBINVENTORY_CODE: 'STORES', TRANSACTION_QUANTITY: 40, TRANSACTION_UOM: 'RL', RCV_TRANSACTION_ID: 7004 }] },
+        { key: 'S5', name: 'Receipt accounting events', lesson: 'po-p2i', optional: true, outputs: [], what: 'Receiving transactions brought into receipt accounting.', hint: 'Not in receipt accounting yet — run Transfer Transactions from Receiving to Costing and Create Receipt Accounting Distributions.',
+            sql: "SELECT e.accounting_event_id, e.event_type_id, e.transaction_date, e.rcv_transaction_id\nFROM   fusion.cmr_rcv_events e\nWHERE  e.rcv_transaction_id IN ({{RCV_TRANSACTION_ID}})",
+            demo: [{ ACCOUNTING_EVENT_ID: 55120, EVENT_TYPE_ID: 1, TRANSACTION_DATE: '2026-10-11 08:42', RCV_TRANSACTION_ID: 7001 }, { ACCOUNTING_EVENT_ID: 55121, EVENT_TYPE_ID: 2, TRANSACTION_DATE: '2026-10-11 10:05', RCV_TRANSACTION_ID: 7002 }] },
+        { key: 'S6', name: 'Transferred to costing', lesson: 'cst-flow', outputs: ['CST_INV_TRANSACTION_ID'], what: 'The inventory transactions as Cost Management holds them.', hint: 'Not transferred to costing — run Transfer Transactions from Inventory to Costing (and check the organization has a cost organization).',
+            sql: "SELECT cit.cst_inv_transaction_id, cit.external_system_ref_id AS inv_transaction_id, cit.creation_date\nFROM   fusion.cst_inv_transactions cit\nWHERE  cit.external_system_ref_id IN ({{TRANSACTION_ID:str}})",
+            demo: [{ CST_INV_TRANSACTION_ID: 4400870, INV_TRANSACTION_ID: '9100041', CREATION_DATE: '2026-10-11 11:00' }, { CST_INV_TRANSACTION_ID: 4400871, INV_TRANSACTION_ID: '9100042', CREATION_DATE: '2026-10-11 11:00' }] },
+        { key: 'S7', name: 'Cost and distributions', lesson: 'cst-distributions', outputs: [], what: 'The cost transactions per cost book and their distribution lines.', hint: 'Transferred but not costed — run Create Cost Accounting Distributions and look for errors or pending transactions in the Cost Accounting work area.',
+            sql: "SELECT ct.transaction_id AS cost_transaction_id, ct.cst_inv_transaction_id, ccd.distribution_id, ccdl.line_type, ccdl.accounted_amount\nFROM   fusion.cst_transactions ct\nLEFT JOIN fusion.cst_cost_distributions ccd ON ccd.transaction_id = ct.transaction_id\nLEFT JOIN fusion.cst_cost_distribution_lines ccdl ON ccdl.distribution_id = ccd.distribution_id\nWHERE  ct.cst_inv_transaction_id IN ({{CST_INV_TRANSACTION_ID}})",
+            demo: [{ COST_TRANSACTION_ID: 880001, CST_INV_TRANSACTION_ID: 4400870, DISTRIBUTION_ID: 990001, LINE_TYPE: 'INVENTORY_VALUATION', ACCOUNTED_AMOUNT: 37000 }, { COST_TRANSACTION_ID: 880001, CST_INV_TRANSACTION_ID: 4400870, DISTRIBUTION_ID: 990001, LINE_TYPE: 'OFFSET', ACCOUNTED_AMOUNT: -37000 }] },
+        { key: 'S8', name: 'Supplier invoices', lesson: 'po-p2i', optional: true, outputs: ['INVOICE_ID'], what: 'Invoice lines matched to the order.', hint: 'Not invoiced yet — the receipt is in the accrual until the supplier invoices.',
+            sql: "SELECT ai.invoice_id, ai.invoice_num, ai.invoice_date, ai.invoice_amount, ail.line_number, ail.amount AS line_amount, ail.po_line_id\nFROM   fusion.ap_invoice_lines_all ail\nJOIN   fusion.ap_invoices_all ai ON ai.invoice_id = ail.invoice_id\nWHERE  ail.po_header_id IN ({{PO_HEADER_ID}})\nORDER BY ai.invoice_num, ail.line_number",
+            demo: [] },
+        { key: 'S9', name: 'Invoice holds', lesson: 'po-p2i', optional: true, outputs: [], what: 'Holds on those invoices that are not released.', hint: 'No open holds.',
+            sql: "SELECT h.invoice_id, h.hold_lookup_code, h.creation_date\nFROM   fusion.ap_holds_all h\nWHERE  h.invoice_id IN ({{INVOICE_ID}})\nAND    h.release_lookup_code IS NULL",
+            demo: [] }
+    ]
+});
+
+ACADEMY.trace({
+    id: 'item', title: 'An item end to end',
+    blurb: 'An item through its organizations, categories, on-hand, recent transactions, open purchase order lines and reservations.',
+    params: [{ n: 'P_ITEM', l: 'Item number', ph: 'e.g. AS54888' }],
+    steps: [
+        { key: 'S1', name: 'Item in its organizations', lesson: 'pdh-model', outputs: ['INVENTORY_ITEM_ID'], what: 'Every organization the item is assigned to, with status and key flags.', hint: 'No item with this number — check the number (it is case sensitive) and the pod.',
+            sql: "SELECT i.inventory_item_id, o.organization_code, i.inventory_item_status_code AS status, i.primary_uom_code AS uom,\n       i.stock_enabled_flag AS stockable, i.mtl_transactions_enabled_flag AS transactable, i.purchasing_enabled_flag AS purchasable,\n       i.customer_order_enabled_flag AS orderable, i.costing_enabled_flag AS costed\nFROM   fusion.egp_system_items_b i\nJOIN   fusion.inv_org_parameters o ON o.organization_id = i.organization_id\nWHERE  i.item_number = {{P_ITEM}}\nORDER BY o.organization_code",
+            demo: [{ INVENTORY_ITEM_ID: 300000045001, ORGANIZATION_CODE: 'IMO', STATUS: 'Active', UOM: 'EA', STOCKABLE: 'Y', TRANSACTABLE: 'Y', PURCHASABLE: 'Y', ORDERABLE: 'Y', COSTED: 'Y' }, { INVENTORY_ITEM_ID: 300000045001, ORGANIZATION_CODE: 'PLU', STATUS: 'Active', UOM: 'EA', STOCKABLE: 'Y', TRANSACTABLE: 'Y', PURCHASABLE: 'Y', ORDERABLE: 'Y', COSTED: 'Y' }, { INVENTORY_ITEM_ID: 300000045001, ORGANIZATION_CODE: 'CRP', STATUS: 'Inactive', UOM: 'EA', STOCKABLE: 'Y', TRANSACTABLE: 'N', PURCHASABLE: 'N', ORDERABLE: 'N', COSTED: 'Y' }] },
+        { key: 'S2', name: 'Categories', lesson: 'pdh-catalogs', optional: true, outputs: [], what: 'The item\'s category per catalog and organization.', hint: 'No category in any catalog — PO lines will not get a purchasing category and default cost profiles by category will not find it.',
+            sql: "SELECT ic.organization_id, ic.category_set_id, ic.category_id\nFROM   fusion.egp_item_categories ic\nWHERE  ic.inventory_item_id IN ({{INVENTORY_ITEM_ID}})",
+            demo: [{ ORGANIZATION_ID: 300000001001, CATEGORY_SET_ID: 1100000101, CATEGORY_ID: 2200000330 }, { ORGANIZATION_ID: 300000001001, CATEGORY_SET_ID: 1100000102, CATEGORY_ID: 2200000415 }] },
+        { key: 'S3', name: 'On-hand', lesson: 'inv-onhand', optional: true, outputs: [], what: 'Stock by organization, subinventory and lot.', hint: 'No on-hand anywhere.',
+            sql: "SELECT q.organization_id, q.subinventory_code, q.lot_number, SUM(q.transaction_quantity) AS onhand, MIN(q.date_received) AS oldest_receipt\nFROM   fusion.inv_onhand_quantities_detail q\nWHERE  q.inventory_item_id IN ({{INVENTORY_ITEM_ID}})\nGROUP BY q.organization_id, q.subinventory_code, q.lot_number\nORDER BY q.organization_id, q.subinventory_code",
+            demo: [{ ORGANIZATION_ID: 300000001002, SUBINVENTORY_CODE: 'STORES', LOT_NUMBER: 'L2610-07', ONHAND: 340, OLDEST_RECEIPT: '2026-10-07' }, { ORGANIZATION_ID: 300000001002, SUBINVENTORY_CODE: 'QUAR', LOT_NUMBER: 'L2609-22', ONHAND: 60, OLDEST_RECEIPT: '2026-09-22' }] },
+        { key: 'S4', name: 'Transactions in the last 30 days', lesson: 'inv-txns', optional: true, outputs: [], what: 'Recent stock movements.', hint: 'No movement in 30 days.',
+            sql: "SELECT mt.transaction_id, mt.transaction_date, mt.organization_id, mt.transaction_type_id, mt.subinventory_code, mt.transaction_quantity\nFROM   fusion.inv_material_txns mt\nWHERE  mt.inventory_item_id IN ({{INVENTORY_ITEM_ID}})\nAND    mt.transaction_date >= SYSDATE - 30\nORDER BY mt.transaction_date DESC",
+            demo: [{ TRANSACTION_ID: 9100311, TRANSACTION_DATE: '2026-10-27 15:10', ORGANIZATION_ID: 300000001002, TRANSACTION_TYPE_ID: 33, SUBINVENTORY_CODE: 'STORES', TRANSACTION_QUANTITY: -24 }, { TRANSACTION_ID: 9100190, TRANSACTION_DATE: '2026-10-21 09:02', ORGANIZATION_ID: 300000001002, TRANSACTION_TYPE_ID: 18, SUBINVENTORY_CODE: 'STORES', TRANSACTION_QUANTITY: 200 }] },
+        { key: 'S5', name: 'Open purchase order lines', lesson: 'po-orders', optional: true, outputs: [], what: 'Lines of open orders for the item.', hint: 'Nothing on order.',
+            sql: "SELECT ph.segment1 AS po_number, ph.document_status, pl.line_num, pl.quantity, pl.unit_price\nFROM   fusion.po_lines_all pl\nJOIN   fusion.po_headers_all ph ON ph.po_header_id = pl.po_header_id\nWHERE  pl.item_id IN ({{INVENTORY_ITEM_ID}})\nAND    ph.document_status NOT IN ('CLOSED', 'FINALLY CLOSED', 'CANCELED')\nORDER BY ph.creation_date DESC",
+            demo: [{ PO_NUMBER: '10023811', DOCUMENT_STATUS: 'OPEN', LINE_NUM: 3, QUANTITY: 500, UNIT_PRICE: 42.1 }] },
+        { key: 'S6', name: 'Reservations', lesson: 'inv-onhand', optional: true, outputs: [], what: 'Who has a claim on the stock.', hint: 'No reservations.',
+            sql: "SELECT r.*\nFROM   fusion.inv_reservations r\nWHERE  r.inventory_item_id IN ({{INVENTORY_ITEM_ID}})\nAND    ROWNUM <= 100",
+            demo: [] }
+    ]
+});
+
+ACADEMY.trace({
+    id: 'xfer', title: 'An in-transit shipment (transfer)',
+    blurb: 'A shipment between organizations — a transfer order or interorganization transfer — through its lines, the receipt at the destination, the inventory transactions and costing.',
+    params: [{ n: 'P_SHIPMENT', l: 'Shipment number', ph: 'the shipment number of the transfer' }],
+    steps: [
+        { key: 'S1', name: 'Shipment header', lesson: 'sco-transfers', outputs: ['SHIPMENT_HEADER_ID'], what: 'The in-transit shipment as Receiving sees it.', hint: 'No shipment with this number — it may not be shipped yet (check the transfer order) or it was a direct transfer with nothing to receive.',
+            sql: "SELECT rsh.*\nFROM   fusion.rcv_shipment_headers rsh\nWHERE  rsh.shipment_num = {{P_SHIPMENT}}" },
+        { key: 'S2', name: 'Shipment lines', lesson: 'sco-transfers', outputs: ['SHIPMENT_LINE_ID'], what: 'From and to organization, item, quantities shipped and received.', hint: 'The shipment has no lines.',
+            sql: "SELECT rsl.shipment_line_id, rsl.line_num, rsl.from_organization_id, rsl.to_organization_id, rsl.item_id,\n       rsl.quantity_shipped, rsl.quantity_received, rsl.shipment_line_status_code, rsl.source_document_code\nFROM   fusion.rcv_shipment_lines rsl\nWHERE  rsl.shipment_header_id IN ({{SHIPMENT_HEADER_ID}})\nORDER BY rsl.line_num" },
+        { key: 'S3', name: 'Receipt at the destination', lesson: 'po-receiving', outputs: ['RCV_TRANSACTION_ID'], what: 'Receive and deliver at the destination.', hint: 'Still in transit — the destination has not received it.',
+            sql: "SELECT rt.transaction_id AS rcv_transaction_id, rt.transaction_type, rt.transaction_date, rt.quantity, rt.destination_type_code\nFROM   fusion.rcv_transactions rt\nWHERE  rt.shipment_line_id IN ({{SHIPMENT_LINE_ID}})\nORDER BY rt.transaction_date" },
+        { key: 'S4', name: 'Inventory transactions', lesson: 'inv-txns', outputs: ['TRANSACTION_ID'], what: 'The receipt into the destination subinventory.', hint: 'Received but not delivered to stock yet.',
+            sql: "SELECT mt.transaction_id, mt.transaction_date, mt.organization_id, mt.subinventory_code, mt.transaction_quantity\nFROM   fusion.inv_material_txns mt\nWHERE  mt.rcv_transaction_id IN ({{RCV_TRANSACTION_ID}})" },
+        { key: 'S5', name: 'Costing of the receipt', lesson: 'cst-flow', outputs: [], what: 'The receipt transaction in Cost Management.', hint: 'Not transferred to costing yet.',
+            sql: "SELECT cit.cst_inv_transaction_id, cit.external_system_ref_id AS inv_transaction_id, cit.creation_date\nFROM   fusion.cst_inv_transactions cit\nWHERE  cit.external_system_ref_id IN ({{TRANSACTION_ID:str}})" }
+    ]
+});

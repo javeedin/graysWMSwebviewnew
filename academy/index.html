@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Fusion Academy</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@600;700;800&family=Overpass+Mono:wght@500;600;700&family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&display=swap">
+    <link rel="stylesheet" href="academy.css">
+    <script src="../Home/access-guard.js" data-module="academy" data-title="Fusion Academy"></script>
+</head>
+<body>
+    <header class="hdr">
+        <div class="strip" aria-hidden="true"><span style="background:var(--c-pdh)"></span><span style="background:var(--c-inv)"></span><span style="background:var(--c-po)"></span><span style="background:var(--c-cst)"></span><span style="background:var(--c-sco)"></span><span style="background:var(--c-scfo)"></span></div>
+        <div class="hdr-in">
+            <a class="iconbtn" id="home-btn" href="../Home/index.html" title="Home" aria-label="Home">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/></svg>
+            </a>
+            <a class="brand" href="#home">
+                <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="12" fill="none" stroke="var(--c-sco)" stroke-width="5"/><rect x="1" y="12" width="28" height="6" rx="2" fill="var(--ink)"/></svg>
+                <span><b>Fusion Academy</b><small>Oracle Fusion SCM</small></span>
+            </a>
+            <div class="sp"></div>
+            <div class="search" id="search">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+                <input id="q" type="search" placeholder="Search lessons, tables, errors, terms…" autocomplete="off" aria-label="Search the academy">
+                <kbd>Ctrl K</kbd>
+                <div class="sres" id="sres" hidden></div>
+            </div>
+            <div class="pods" id="pods" title="The Fusion pod the live labs read"><button type="button" data-pod="PROD">PROD</button><button type="button" data-pod="TEST">TEST</button></div>
+            <div class="who"><span class="avatar" id="avatar">?</span><span id="who">Guest</span></div>
+        </div>
+    </header>
+    <div class="shell">
+        <nav class="nav" id="nav" aria-label="Academy"></nav>
+        <main class="main" id="main"><div class="wrap" id="view"></div></main>
+    </div>
+
+    <script src="academy-engine.js"></script>
+    <script src="content/pdh.js"></script>
+    <script src="content/inv.js"></script>
+    <script src="content/po.js"></script>
+    <script src="content/cst.js"></script>
+    <script src="content/sco.js"></script>
+    <script src="content/scfo.js"></script>
+    <script src="content/glossary.js"></script>
+    <script src="content/maps.js"></script>
+    <script src="content/traces.js"></script>
+    <script src="academy-store.js"></script>
+    <script src="academy-core.js"></script>
+    <script src="academy-tools.js"></script>
+</body>
+</html>

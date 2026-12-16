@@ -1,0 +1,78 @@
+/* Trip Management › Trip Items (wms/trip-items.js) — the WMS 2.0 look: flat cards, 8 px radius, the toolbar blues. */
+.ti { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px; color: #0f172a; font-size: 13px; }
+.ti-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ti-title { font-size: 15px; font-weight: 800; color: #0b2545; display: flex; align-items: center; gap: 8px; }
+.ti-title > i { color: #1e3a8a; }
+.ti-sub { font-size: 12px; font-weight: 500; color: #64748b; margin-left: 4px; }
+.ti-sub b { color: #0f172a; }
+.ti-grow { flex: 1; }
+.ti-seg { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; background: #fff; }
+.ti-seg button { border: none; background: #fff; padding: 7px 13px; font-size: 12.5px; color: #334155; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.ti-seg button + button { border-left: 1px solid #cbd5e1; }
+.ti-seg button:hover { background: #f1f5f9; }
+.ti-seg button.on { background: #1e3a8a; color: #fff; }
+.ti-seg .n, .ti-chip .n { min-width: 18px; padding: 0 6px; height: 18px; line-height: 18px; border-radius: 9px; background: #e2e8f0; color: #334155; font-size: 11px; font-weight: 700; text-align: center; display: inline-block; }
+.ti-seg button.on .n { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.ti-btn { height: 32px; border: 1px solid #1e3a8a; background: #1e3a8a; color: #fff; border-radius: 6px; padding: 0 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ti-btn:hover { background: #13315c; }
+.ti-btn[disabled] { opacity: 0.55; cursor: default; }
+.ti-btn.light { background: #fff; color: #1e3a8a; }
+.ti-btn.light:hover { background: #eef2ff; }
+.ti-when { font-size: 12px; color: #64748b; }
+.ti-prog { font-size: 12px; color: #1e3a8a; display: inline-flex; align-items: center; gap: 8px; }
+.ti-pbar { display: inline-block; width: 120px; height: 6px; border-radius: 4px; background: #dbeafe; overflow: hidden; }
+.ti-pbar span { display: block; height: 100%; background: #1e3a8a; transition: width 0.3s ease; }
+.ti-trips, .ti-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ti-trips:empty, .ti-bar:empty, .ti-kpis:empty { display: none; }
+.ti-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; color: #64748b; font-weight: 700; margin-right: 2px; }
+.ti-chip { border: 1px solid #cbd5e1; background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; color: #334155; display: inline-flex; align-items: center; gap: 5px; }
+.ti-chip:hover { border-color: #1e3a8a; }
+.ti-chip.on { background: #1e3a8a; border-color: #1e3a8a; color: #fff; }
+.ti-chip.on .n { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.ti-chip.on .ti-dim { color: #dbeafe; }
+.ti-chip.err { border-color: #fca5a5; color: #b91c1c; }
+.ti-chip.red:not(.on) { color: #b91c1c; border-color: #fecaca; }
+.ti-chip.amber:not(.on) { color: #b45309; border-color: #fde68a; }
+.ti-chip.green:not(.on) { color: #15803d; border-color: #bbf7d0; }
+.ti-chip.blue:not(.on) { color: #1d4ed8; border-color: #bfdbfe; }
+.ti-dim { color: #64748b; font-size: 11.5px; }
+.ti-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.ti-kpi { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 1px; border-left: 3px solid #1e3a8a; }
+.ti-kpi .l { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; font-weight: 700; }
+.ti-kpi .v { font-size: 19px; font-weight: 800; color: #0f172a; }
+.ti-kpi .s { font-size: 11.5px; color: #64748b; }
+.ti-kpi.green { border-left-color: #16a34a; }
+.ti-kpi.blue { border-left-color: #2563eb; }
+.ti-kpi.amber { border-left-color: #d97706; }
+.ti-kpi.red { border-left-color: #dc2626; }
+.ti-kpi .red, .ti-err { color: #b91c1c; }
+.ti-err { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+.ti-filter { background: #eef2ff; border: 1px solid #c7d2fe; color: #1e3a8a; border-radius: 999px; padding: 3px 10px; font-size: 12px; }
+.ti-filter a { cursor: pointer; margin-left: 4px; font-weight: 700; }
+.ti-hint { font-size: 12px; color: #64748b; }
+.ti-grid { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; min-height: 240px; overflow: hidden; }
+.ti-grid .dx-datagrid { font-size: 12.5px; }
+.ti-empty { padding: 48px 16px; text-align: center; color: #475569; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.ti-empty > i { font-size: 30px; color: #1e3a8a; }
+.ti-lnk { color: #1e3a8a; font-weight: 600; cursor: pointer; text-decoration: none; }
+.ti-lnk:hover { text-decoration: underline; }
+.ti-s { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #f1f5f9; color: #475569; white-space: nowrap; }
+.ti-s.red { background: #fee2e2; color: #b91c1c; }
+.ti-s.amber { background: #fef3c7; color: #b45309; }
+.ti-s.green { background: #dcfce7; color: #15803d; }
+.ti-s.blue { background: #dbeafe; color: #1d4ed8; }
+.ti-plain { overflow: auto; max-height: 70vh; }
+.ti-plain table { width: 100%; border-collapse: collapse; }
+.ti-plain th { position: sticky; top: 0; background: #f1f5f9; text-align: left; font-size: 11.5px; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+.ti-plain td { padding: 5px 8px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; }
+.ti-btn.sd { background: linear-gradient(135deg, #0ea5e9, #0369a1); border-color: #0369a1; }
+.ti-btn.sd:hover { filter: brightness(1.06); background: linear-gradient(135deg, #0ea5e9, #0369a1); }
+.ti-when.db { color: #0e7490; font-weight: 600; }
+.ti-asd { color: #0369a1; font-weight: 600; white-space: nowrap; }
+.ti-asd i { opacity: .7; margin-right: 3px; }
+.ti-prio { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #fef3c7; color: #b45309; }
+.ti-prio.hi { background: #fee2e2; color: #b91c1c; }
+.ti-prio.lo { background: #dcfce7; color: #15803d; }
+.ti-selhint { font-size: 12px; color: #0369a1; }
+.ti-selhint:empty { display: none; }
+.ti-selhint a { cursor: pointer; font-weight: 700; margin-left: 4px; }

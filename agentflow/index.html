@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent Flow — build, schedule and watch AI agents</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="af.css">
+    <script src="../Home/access-guard.js" data-module="agentflow" data-title="Agent Flow"></script>
+</head>
+<body>
+    <header class="top">
+        <div class="brand"><span class="mark"><i class="fas fa-diagram-project"></i></span> Agent Flow <small>v14.1.0</small></div>
+        <nav class="tabs" id="tabs">
+            <button data-view="studio" class="on"><i class="fas fa-pen-ruler"></i> Studio</button>
+            <button data-view="monitor"><i class="fas fa-chart-line"></i> Monitor <span class="badge hidden" id="b-running"></span></button>
+            <button data-view="tasks"><i class="fas fa-user-check"></i> Needs you <span class="badge hidden" id="b-tasks"></span></button>
+            <button data-view="sched"><i class="fas fa-clock"></i> Schedules</button>
+            <button data-view="tpl"><i class="fas fa-shapes"></i> Templates</button>
+        </nav>
+        <div class="sp"></div>
+        <span class="chip" id="c-ai" title="Claude key and the AI switch"><span class="dot"></span> AI</span>
+        <span class="chip" id="c-sched" title="The scheduler"><span class="dot"></span> Scheduler</span>
+        <a class="home" href="../Home/index.html"><i class="fas fa-house"></i> Home</a>
+    </header>
+
+    <!-- Studio -->
+    <section class="view" id="v-studio">
+        <aside class="flows">
+            <div class="flows-head">
+                <div class="row"><h3>Flows</h3>
+                    <button class="btn ai sm" id="f-ai" title="Describe a flow — Claude builds it"><i class="fas fa-wand-magic-sparkles"></i> Build with AI</button>
+                    <button class="btn pri sm" id="f-new" title="New flow"><i class="fas fa-plus"></i></button>
+                </div>
+                <div class="search"><i class="fas fa-magnifying-glass"></i><input id="f-q" placeholder="Search flows"></div>
+            </div>
+            <div class="flow-list" id="f-list"><div class="empty"><i class="fas fa-circle-notch fa-spin"></i> Loading…</div></div>
+        </aside>
+        <div class="work">
+            <div class="toolbar" id="tb"></div>
+            <div class="stage">
+                <aside class="palette">
+                    <div class="search"><i class="fas fa-magnifying-glass"></i><input id="p-q" placeholder="Find a node…"></div>
+                    <div class="pal-list" id="p-list"></div>
+                    <div class="pal-hint">Drag a node onto the canvas, or click it to add it after the selected node. Drag from an output dot to connect; drop on empty space to pick the next node.</div>
+                </aside>
+                <div class="canvas" id="cv"></div>
+                <aside class="inspector" id="ins"></aside>
+            </div>
+            <div class="console" id="con"></div>
+        </div>
+    </section>
+
+    <section class="view hidden" id="v-monitor"><div class="page" id="mon"></div></section>
+    <section class="view hidden" id="v-tasks"><div class="page" id="tasks"></div></section>
+    <section class="view hidden" id="v-sched"><div class="page" id="sched"></div></section>
+    <section class="view hidden" id="v-tpl"><div class="page" id="tpl"></div></section>
+    <div class="toast-box" id="toasts"></div>
+
+    <script src="af-catalog.js"></script>
+    <script src="af-engine.js"></script>
+    <script src="af-host.js"></script>
+    <script src="af-store.js"></script>
+    <script src="af-runs.js"></script>
+    <script src="af-templates.js"></script>
+    <script src="af-ui.js"></script>
+    <script src="af-canvas.js"></script>
+    <script src="af-studio.js"></script>
+    <script src="af-ai.js"></script>
+    <script src="af-monitor.js"></script>
+</body>
+</html>
