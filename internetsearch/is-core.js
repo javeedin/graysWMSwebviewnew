@@ -54,6 +54,19 @@ var ISC = (function () {
         });
     }
 
+    /**
+     * The public NSE / BSE websites through the app (host webExchange — fixed addresses, cookies per site):
+     * ex 'NSE' | 'BSE', op 'search' | 'quote' | 'history' | 'history2', args {q, sym, sc, from, to, series, flag}
+     * → {ok, status, body, refused, error}; {ok: false, old: true} on an app built before it (or outside the app).
+     */
+    function exchange(ex, op, args) {
+        return caps().then(function (c) {
+            if (!c.webExchange) return { ok: false, old: true, error: hosted() ? 'this version of the WMS app cannot read the NSE / BSE websites — update it' : 'the NSE / BSE websites are read only inside the WMS app' };
+            return host(Object.assign({ action: 'webExchange', ex: ex, op: op }, args || {}), 60000)
+                .then(function (d) { return d || { ok: false, error: 'No answer from the app.' }; }, function (e) { return { ok: false, error: e.message }; });
+        });
+    }
+
     var aiCache = null, aiAt = 0;
     /** {ok, hasKey, enabled, model, why} — why the AI cannot answer, in words, when it cannot. */
     function aiStatus(force) {
@@ -369,7 +382,7 @@ var ISC = (function () {
     }
 
     return {
-        hosted: hosted, user: user, host: host, caps: caps, get: get, getJson: getJson, aiStatus: aiStatus, ask: ask, open: open,
+        hosted: hosted, user: user, host: host, caps: caps, get: get, getJson: getJson, exchange: exchange, aiStatus: aiStatus, ask: ask, open: open,
         DB: DB, readable: readable, readUrl: readUrl, saveText: saveText, saveExcel: saveExcel, copy: copy, toast: toast, modal: modal,
         wireLinks: wireLinks, favicon: favicon
     };

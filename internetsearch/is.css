@@ -1607,7 +1607,9 @@ select.bk-ot { width: auto; min-width: 250px; } .pl-rth select.bk-at { width: au
 .pw-bgh i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .pw-bi { display: flex; gap: 6px; align-items: center; padding: 5px 4px 5px 14px; border-bottom: 1px dashed #eef2f7; font-size: 12.5px; }
 .pw-bi .sp { flex: 1; }
-.pw-bin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-bin { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.pw-bin > b, .pw-bin > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-bin > small { font-size: 10.5px; }
 .pw-rm { border: 0; background: none; color: #94a3b8; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
 .pw-rm:hover { color: #b91c1c; background: #fee2e2; }
 .pw-pend { font-size: 12px; }
@@ -1643,3 +1645,7 @@ select.bk-ot { width: auto; min-width: 250px; } .pl-rth select.bk-at { width: au
 .pw-acts { display: flex; gap: 8px; flex-wrap: wrap; }
 .pw-fan .pw-fanbox { position: relative; }
 .pw-lvt .pl-verd { align-self: flex-start; }
+/* a recent listing (few days of its own prices) */
+.pl-new { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 9px; background: #fef3c7; color: #92400e; font-weight: 700; font-size: 10.5px; white-space: nowrap; cursor: help; }
+/* a search hit read from the NSE / BSE website (Yahoo did not have it) */
+.pl-exsrc { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 8px; background: #e0f2fe; color: #075985; font-size: 10.5px; font-weight: 700; }

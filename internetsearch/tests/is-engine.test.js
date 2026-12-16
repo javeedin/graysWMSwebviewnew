@@ -144,5 +144,44 @@ check('alertCheck: re-arms after going back', al.hit === 'above');
 check('alertCheck: below level', E.alertCheck({ below: 50 }, 49).hit === 'below');
 check('quotesText: exact numbers', /S&P BSE SENSEX \(\^BSESN\): 81,500\.50 INR, \+500\.50 \(\+0\.62%\)/.test(E.quotesText([qt])), E.quotesText([qt]));
 
+// ── the NSE / BSE websites (a second source when Yahoo has no prices) ──
+const ist = (ms) => new Date(ms + 19800000).toISOString().slice(0, 10);
+check('exDay: every way the exchanges write a date → that day in India', ['2026-12-16', '2026-12-16T00:00:00', '16-Dec-2026', '16-12-2026', '16/12/2026', 'Wed Dec 16 2026 00:00:00', 'Dec 16, 2026', '16 December 2026'].every((d) => ist(E.exDay(d)) === '2026-12-16') && E.exDay('') === null && E.exDay('soon') === null && E.exDay('31-Foo-2026') === null);
+check('exNum: commas, spaces, rupee sign, dashes', E.exNum('1,234.50') === 1234.5 && E.exNum(' ₹ 2,531.6 ') === 2531.6 && E.exNum('-') === null && E.exNum(12) === 12);
+const xch = E.exChunks(E.exDay('2025-01-01'), E.exDay('2026-12-16'), 360);
+check("exChunks: about a year at a time, no gap and no overlap", xch.length === 2 && xch[0].from === "01-01-2025" && xch[0].to === "26-12-2025" && xch[1].from === "27-12-2025" && xch[1].to === "16-12-2026", xch);
+const nseS = { symbols: [
+    { symbol: 'NSE', symbol_info: 'National Stock Exchange of India Limited', result_type: 'symbol', result_sub_type: 'equity', activeSeries: ['EQ'] },
+    { symbol: 'NIFTY 50', symbol_info: 'Nifty 50', result_type: 'index', result_sub_type: 'index' },
+    { symbol: 'NIFTYBEES', symbol_info: 'Nippon India ETF Nifty BeES', result_type: 'symbol', result_sub_type: 'etf' },
+    { symbol: 'NSE', symbol_info: 'duplicate', result_type: 'symbol', result_sub_type: 'equity' },
+    { symbol: 'M&M', symbol_info: 'Mahindra &amp; Mahindra Limited', result_type: 'symbol', result_sub_type: 'equity' }], mfsymbols: [{ symbol: '119551' }] };
+const nh = E.nseHits(JSON.stringify(nseS));
+check('nseHits: shares only (no index, ETF, fund or repeat), names decoded, Yahoo-style symbol', nh.length === 2 && nh[0].sym === 'NSE.NS' && nh[0].src === 'NSE' && nh[1].name === 'Mahindra & Mahindra Limited' && nh[1].sym === 'M&M.NS', nh);
+check('nseHits: nonsense → nothing', E.nseHits('not json').length === 0 && E.nseHits({}).length === 0);
+const nq = E.nseQuote({ info: { symbol: 'NSE', companyName: 'National Stock Exchange of India Limited', isin: 'INE721I01024', activeSeries: ['EQ'] }, metadata: { series: 'EQ', listingDate: '24-Sep-2026' }, priceInfo: { lastPrice: 2531.6, previousClose: 2510.45 } });
+check('nseQuote: name, series, listing day, price', nq.code === 'NSE' && nq.series === 'EQ' && ist(nq.listed) === '2026-09-24' && nq.price === 2531.6 && nq.prev === 2510.45, nq);
+const nseH = { data: [
+    { CH_SYMBOL: 'X', CH_SERIES: 'EQ', CH_TIMESTAMP: '2026-12-16', CH_CLOSING_PRICE: '2,531.60', mTIMESTAMP: '16-Dec-2026' },
+    { CH_SYMBOL: 'X', CH_SERIES: 'EQ', CH_TIMESTAMP: '2026-12-14', CH_CLOSING_PRICE: 2473.7 },
+    { CH_SYMBOL: 'X', CH_SERIES: 'EQ', CH_TIMESTAMP: '2026-12-15', CH_CLOSING_PRICE: 2510.45 },
+    { CH_SYMBOL: 'X', CH_SERIES: 'EQ', mTIMESTAMP: '11-Dec-2026', CH_CLOSING_PRICE: 2400 },
+    { CH_SYMBOL: 'X', CH_SERIES: 'EQ', CH_TIMESTAMP: '2026-12-10', CH_CLOSING_PRICE: '-' }] };
+const np = E.nseHistory(nseH);
+check('nseHistory: oldest first, commas read, mTIMESTAMP alone, no price = left out', np.length === 4 && ist(np[0].t) === '2026-12-11' && np[3].v === 2531.6 && np[1].v === 2473.7, np);
+check('nseHistory: the historicalOR shape and an array alone', E.nseHistory([{ Date: '16-Dec-2026', close: '10.5' }]).length === 1 && E.nseHistory({ data: [{ mTIMESTAMP: '15-Dec-2026', CLOSE_PRICE: 9 }] })[0].v === 9);
+const bseHtml = "<ul><li class='quotemenu'><a class='quotemenu' href='https://www.bseindia.com/stock-share-price/national-stock-exchange-of-india-ltd/nse/544540/'><span>NSE&nbsp;&nbsp;&nbsp;INE721I01024&nbsp;&nbsp;&nbsp;544540<br /><strong>National</strong> Stock Exchange of India Ltd</span></a></li>" +
+    "<li class='quotemenu'><a href=\"https://www.bseindia.com/stock-share-price/infosys-ltd/infy/500209/\"><span>INFY INE009A01021 500209</span></a></li>" +
+    "<li><a href='https://www.bseindia.com/stock-share-price/infosys-ltd/infy/500209/'>again</a></li></ul>";
+const bh = E.bseHits(bseHtml);
+check('bseHits: scrip code, code, ISIN, the name after the line break (else from the address), no repeats', bh.length === 2 && bh[0].sc === '544540' && bh[0].sym === 'NSE.BO' && bh[0].isin === 'INE721I01024' && bh[0].name === 'National Stock Exchange of India Ltd' && bh[1].name === 'Infosys Ltd' && bh[1].sc === '500209', bh);
+const bseG = { CurrVal: '2531.60', Data: JSON.stringify([{ dttm: 'Tue Dec 15 2026 00:00:00', vale1: '2510.45', vole: '1000' }, { dttm: 'Wed Dec 16 2026 00:00:00', vale1: '2531.6' }, { dttm: 'Mon Dec 14 2026 00:00:00', vale1: '0' }]) };
+const bp = E.bseHistory(bseG);
+check('bseHistory: Data is JSON text inside JSON, dates like "Wed Dec 16 2026", zero dropped', bp.length === 2 && ist(bp[0].t) === '2026-12-15' && bp[1].v === 2531.6, bp);
+check('bseHistory: Data already an array, or missing', E.bseHistory({ Data: [{ dttm: '2026-12-16T00:00:00', vale1: 5 }] }).length === 1 && E.bseHistory({}).length === 0 && E.bseHistory('<html>').length === 0);
+const bq = E.bseQuote({ Cmpname: { FullN: 'National Stock Exchange of India Ltd' }, Header: { PrevClose: '2510.45' }, CurrRate: { LTP: '2,531.60' } });
+check('bseQuote: name, price, previous close', bq.name.indexOf('National') === 0 && bq.price === 2531.6 && bq.prev === 2510.45, bq);
+check('exRefused: their firewall page or 401/403, not a normal answer', E.exRefused(403, '') && E.exRefused(200, '<HTML><HEAD>\n<TITLE>Access Denied</TITLE>') && !E.exRefused(200, '{"data":[]}'));
+
 console.log('\n' + (n - bad) + ' / ' + n + ' passed');
 process.exit(bad ? 1 : 0);

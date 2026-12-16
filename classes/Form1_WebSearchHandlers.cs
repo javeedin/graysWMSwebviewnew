@@ -26,6 +26,8 @@ namespace WMSApp
     ///   webFetch     one public web page read for the reader / knowledge base: http(s) only, a browser User-Agent,
     ///                redirects followed by hand (≤ 5) and every hop's host checked — loopback, private, link-local,
     ///                carrier-grade NAT and multicast addresses are refused — ≤ 8 MB, charset from the header or the page.
+    ///   webExchange  the public NSE / BSE websites (search, quote, daily history) when Yahoo has no prices for a share:
+    ///                fixed addresses, cookies per site, the page names only the operation and checked values (ExchangeSites.cs).
     ///   webAiStatus  whether a Claude key is saved, the model, whether the AI is paused.
     ///   webApi*      Serper / Brave / Tavily / SerpApi keys (DPAPI) and searches through them (Form1_WebSearchApis.cs).
     /// hostCaps advertises webAsk / webFetch so a page can fall back on an older exe (which never answers).
@@ -64,6 +66,7 @@ namespace WMSApp
                 {
                     case "webAsk": data = await WebAskAsync(root, user); break;
                     case "webFetch": data = await WebFetchAsync(root); break;
+                    case "webExchange": data = await ExchangeSites.CallAsync(root); break;
                     case "webApiStatus": data = WebApiStatus(); break;
                     case "webApiKeySave": data = await WebApiKeySaveAsync(root, user); break;
                     case "webApiKeyDelete": data = WebApiKeyDelete(root, user); break;

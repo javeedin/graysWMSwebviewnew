@@ -53,7 +53,7 @@ var ISX = (function () {
         var out = {};
         try {
             var o = JSON.parse(localStorage.getItem(HKEY) || 'null');
-            if (o && o.s) Object.keys(o.s).forEach(function (k) { var x = o.s[k]; out[k] = { at: x.at, bad: x.bad, err: x.err, nm: x.nm, s: dec(x.v) }; });
+            if (o && o.s) Object.keys(o.s).forEach(function (k) { var x = o.s[k]; out[k] = { at: x.at, bad: x.bad, err: x.err, nm: x.nm, src: x.src || '', sc: x.sc || '', yAt: x.yAt || 0, s: dec(x.v) }; });
         } catch (e) { /* none */ }
         return out;
     }
@@ -63,7 +63,7 @@ var ISX = (function () {
         saveT = setTimeout(function () {
             function payload(skipMembers) {
                 var o = { v: 1, s: {} }, keep = skipMembers ? indexSyms() : null;
-                Object.keys(H).forEach(function (k) { if (keep && keep.indexOf(k) < 0) return; var x = H[k]; o.s[k] = { at: x.at, bad: x.bad, err: x.err, nm: x.nm, v: enc(x.s) }; });
+                Object.keys(H).forEach(function (k) { if (keep && keep.indexOf(k) < 0) return; var x = H[k]; o.s[k] = { at: x.at, bad: x.bad, err: x.err, nm: x.nm, src: x.src || undefined, sc: x.sc || undefined, yAt: x.yAt || undefined, v: enc(x.s) }; });
                 return JSON.stringify(o);
             }
             try { localStorage.setItem(HKEY, payload(false)); }
@@ -72,7 +72,7 @@ var ISX = (function () {
         }, 400);
     }
     /** The prices are kept in DuckDB too (only when the app has it — the page storage is the copy otherwise). */
-    function pxRow(k) { var x = H[k]; return { sym: k, read_at: String(x.at || ''), nm: x.nm || '', bad: x.bad ? String(x.bad) : '', err: x.err || '', v: x.s ? JSON.stringify(enc(x.s)) : '' }; }
+    function pxRow(k) { var x = H[k]; return { sym: k, read_at: String(x.at || ''), nm: x.nm || '', bad: x.bad ? String(x.bad) : '', err: x.err || '', src: x.src || '', sc: x.sc || '', y_at: x.yAt ? String(x.yAt) : '', v: x.s ? JSON.stringify(enc(x.s)) : '' }; }
     function savePx() {
         if (pxMode !== 'duck') return;
         var syms = Object.keys(DIRTY).filter(function (k) { return H[k]; });
@@ -91,7 +91,7 @@ var ISX = (function () {
                     var at = +x.read_at || 0, h = H[x.sym];
                     if (h && (h.at || 0) >= at && h.s) return;
                     var s = null; try { s = x.v ? dec(JSON.parse(x.v)) : null; } catch (e) { s = null; }
-                    H[x.sym] = { at: at, nm: x.nm || '', bad: x.bad ? +x.bad : 0, err: x.err || '', s: s }; got++;
+                    H[x.sym] = { at: at, nm: x.nm || '', bad: x.bad ? +x.bad : 0, err: x.err || '', src: x.src || '', sc: x.sc || '', yAt: +x.y_at || 0, s: s }; got++;
                 });
                 // prices this page has and DuckDB has not (or older) go there once
                 Object.keys(H).forEach(function (k) { if (!have[k] && H[k].s) DIRTY[k] = 1; });
@@ -122,10 +122,88 @@ var ISX = (function () {
     function indexSyms() { var out = [X.BENCH.s]; sectors().forEach(function (s) { (s.idx || []).forEach(function (i) { out.push(i); }); }); X.DRIVERS.forEach(function (d) { out.push(d.s); }); return E.uniq(out); }
     function memberSyms(only) { var out = []; (only || sectors()).forEach(function (s) { s.basket.forEach(function (m) { out.push(m.s); }); }); return E.uniq(out); }
 
+    /** The basket entry of a stock in any sector or theme of yours ({s, n, sc}) — null for indices and drivers. */
+    function memberOf(sym) {
+        var hit = null;
+        sectors().some(function (sec) { return (sec.basket || []).some(function (b) { if (b.s === sym) { hit = b; return true; } return false; }); });
+        return hit;
+    }
+    /** Is the share in one of your own themes (My picks, My holdings …)? */
+    function ownSym(sym) { return (S.custom || []).some(function (sec) { return (sec.basket || []).some(function (b) { return b.s === sym; }); }); }
+    function exErr(r, what) { return r.refused || r.old ? r.error : r.error || what; }
+    /**
+     * Daily closes of a share from the NSE / BSE websites (Yahoo has none): .NS → NSE first, .BO → BSE first, then the other.
+     * NSE: the quote (series, listing day, name), then the history about a year at a time (the newer historicalOR form when
+     * the first is empty). BSE: the scrip code (kept, or found by its search), then a year of closes. `since` (ms) = only from then.
+     * → {pts [{t, v}], nm, src 'NSE website' | 'BSE website', sc}.
+     */
+    function exHistory(sym, since) {
+        var code = sym.replace(/\.(NS|BO)$/, ''), m = memberOf(sym) || {}, h = H[sym] || {};
+        var sc = m.sc || h.sc || (/^\d{5,6}$/.test(code) ? code : '');
+        function nse() {
+            return C.exchange('NSE', 'quote', { sym: code }).then(function (qr) {
+                if (qr.refused || qr.old) throw new Error('NSE website: ' + qr.error);
+                var info = qr.ok ? E.nseQuote(qr.body) : null, to = Date.now(), from = since || to - 730 * DAYMS, pts = [];
+                if (info && info.listed) from = Math.max(from, info.listed - 5 * DAYMS);
+                var series = info && info.series ? info.series : 'EQ';
+                return E.exChunks(from, to, 360).reduce(function (p, ch) {
+                    return p.then(function () {
+                        return C.exchange('NSE', 'history', { sym: code, series: series, from: ch.from, to: ch.to }).then(function (r) {
+                            if (r.refused) throw new Error('NSE website: ' + r.error);
+                            var got = r.ok ? E.nseHistory(r.body) : [];
+                            if (got.length) { pts = pts.concat(got); return null; }
+                            return C.exchange('NSE', 'history2', { sym: code, from: ch.from, to: ch.to }).then(function (r2) {
+                                if (r2.refused) throw new Error('NSE website: ' + r2.error);
+                                pts = pts.concat(r2.ok ? E.nseHistory(r2.body) : []);
+                            });
+                        });
+                    });
+                }, Promise.resolve()).then(function () {
+                    if (!pts.length) throw new Error('NSE website: no prices for ' + code + (qr.ok ? '' : ' (' + exErr(qr, 'not found') + ')'));
+                    return { pts: pts, nm: info && info.name || '', src: 'NSE website', sc: sc };
+                });
+            });
+        }
+        function bse() {
+            var scP = sc ? Promise.resolve(sc) : C.exchange('BSE', 'search', { q: code }).then(function (r) {
+                if (!r.ok) throw new Error('BSE website: ' + exErr(r, 'search failed'));
+                var hits = E.bseHits(r.body), hit = hits.filter(function (x) { return x.code === code; })[0] || (hits.length === 1 ? hits[0] : null);
+                if (!hit) throw new Error('BSE website: no share with the code ' + code);
+                return hit.sc;
+            });
+            return scP.then(function (sc2) {
+                return C.exchange('BSE', 'history', { sc: sc2, flag: since && Date.now() - since < 80 * DAYMS ? '3M' : '12M' }).then(function (r) {
+                    if (!r.ok) throw new Error('BSE website: ' + exErr(r, 'no prices'));
+                    var pts = E.bseHistory(r.body);
+                    if (!pts.length) throw new Error('BSE website: no prices for ' + code);
+                    return { pts: pts, nm: m.n && m.n !== code ? m.n : '', src: 'BSE website', sc: sc2 };
+                });
+            });
+        }
+        var order = /\.BO$/.test(sym) ? [bse, nse] : [nse, bse];
+        return order[0]().then(null, function (e1) {
+            return order[1]().then(null, function (e2) { throw new Error(e1.message + ' · ' + e2.message); });
+        });
+    }
+    /** A share Yahoo has no prices for: the NSE / BSE websites (only the newer days when this PC has them from there). */
+    function exFetch(sym, h, yErr) {
+        var fromEx = h && h.s && h.s.d.length && /website/.test(h.src || '') && Date.now() - (h.at || 0) < 20 * DAYMS;
+        var since = fromEx ? (h.s.d[h.s.d.length - 1] - 10) * DAYMS : null;
+        return exHistory(sym, since).then(function (r) {
+            var s = X.fromPoints(r.pts);
+            H[sym] = { at: Date.now(), nm: r.nm || (h && h.nm) || sym.replace(/\.(NS|BO)$/, ''), s: X.mergeSeries(fromEx ? h.s : null, s, 520), src: r.src, sc: r.sc || (h && h.sc) || '', yAt: (h && h.yAt) || Date.now() };
+            if (yErr) H[sym].yAt = Date.now();
+            DIRTY[sym] = 1;
+            return true;
+        }, function (e) { throw new Error((yErr ? 'Yahoo: ' + yErr.message + ' · ' : '') + e.message); });
+    }
     function chartUrl(host, sym, range) { return 'https://' + host + '.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(sym) + '?range=' + range + '&interval=1d&includePrePost=false'; }
     /** One symbol: 2 years when this PC has nothing (or it is old), else the last month merged into the kept history. */
     function fetchSym(sym, quick) {
-        var h = H[sym], full = !h || !h.s || !h.s.d.length || Date.now() - (h.at || 0) > 20 * DAYMS;
+        var h = H[sym], member = !!memberOf(sym);
+        // prices from the NSE / BSE website: Yahoo is asked again only every 3 days (it may list the share by then)
+        if (member && h && h.s && /website/.test(h.src || '') && Date.now() - (h.yAt || 0) < 3 * DAYMS) return exFetch(sym, h, null);
+        var full = !h || !h.s || !h.s.d.length || /website/.test(h.src || '') || Date.now() - (h.at || 0) > 20 * DAYMS;
         var range = full ? '2y' : quick ? '5d' : '1mo';
         return C.getJson(chartUrl('query1', sym, range), { timeoutS: 15 }).catch(function () { return C.getJson(chartUrl('query2', sym, range), { timeoutS: 15 }); })
             .then(function (j) {
@@ -134,6 +212,11 @@ var ISX = (function () {
                 H[sym] = { at: Date.now(), nm: q.short || q.name || sym, s: X.mergeSeries(full ? null : h && h.s, s, 520) };
                 DIRTY[sym] = 1;
                 return true;
+            }).then(null, function (e) {
+                // a share Yahoo has no prices for (its answer "No data found" is thrown by the step above, so caught here): the NSE / BSE websites — for your own themes always, for a sector basket only when
+                // Yahoo says it has no data (not when Yahoo is just slow or down: 140 shares would all go to the exchanges)
+                if (!member || (!ownSym(sym) && !/not found|no data|delisted|no prices/i.test(e.message))) throw e;
+                return exFetch(sym, h, e);
             }).then(null, function (e) {
                 // a read that failed, or an answer without prices ("symbol may be delisted"): remember it, try again later
                 if (!h || !h.s) { H[sym] = { at: Date.now(), bad: Date.now(), err: e.message }; DIRTY[sym] = 1; }
@@ -184,8 +267,10 @@ var ISX = (function () {
         var BP = X.prep(bench);
         NIFTY = X.metricsAt(BP, null, days.length - 1);
         sectors().forEach(function (sec) {
+            // a stock in your own themes counts from 15 days of prices (a new listing — e.g. NSE on BSE since Sep 2026); sector baskets need 60
+            var minDays = sec.g === 'custom' ? 15 : 60;
             var members = sec.basket.map(function (m) { var h = H[m.s]; return { s: m.s, n: m.n, c: h && h.s ? X.alignTo(days, h.s) : null }; })
-                .filter(function (m) { return m.c && m.c.filter(function (v) { return v != null; }).length > 60; });
+                .filter(function (m) { return m.c && m.c.filter(function (v) { return v != null; }).length >= minDays; });
             var c = null, src = '', sym = '';
             for (var i = 0; i < (sec.idx || []).length; i++) {
                 var hi = H[sec.idx[i]];
@@ -1102,31 +1187,42 @@ var ISX = (function () {
      */
     function follow(syms, name) {
         name = (name || 'My picks').slice(0, 40);
-        var list = E.uniq((syms || []).map(function (s) { s = String(s || '').trim().toUpperCase(); return !s ? '' : /\.(NS|BO)$/.test(s) ? s : s + '.NS'; }).filter(Boolean));
+        // a symbol ('LT', 'NSE.BO') or {s, n, sc} (a share found on the BSE website keeps its scrip code)
+        var seenS = {}, list = (syms || []).map(function (x) {
+            var o = typeof x === 'object' && x ? x : { s: x }, s = String(o.s || '').trim().toUpperCase();
+            if (!s) return null;
+            if (!/\.(NS|BO)$/.test(s)) s += '.NS';
+            var e = { s: s, n: s.replace(/\.(NS|BO)$/, '') };
+            if (o.n) e.n = String(o.n).slice(0, 60);
+            if (/^\d{5,6}$/.test(String(o.sc || ''))) e.sc = String(o.sc);
+            return e;
+        }).filter(function (e) { if (!e || seenS[e.s]) return false; seenS[e.s] = 1; return true; });
         var have = {}; sectors().forEach(function (sec) { (sec.basket || []).forEach(function (b) { have[b.s] = 1; }); });
-        list = list.filter(function (s) { return !have[s]; });
+        list = list.filter(function (e) { return !have[e.s]; });
         if (!list.length) return Promise.resolve({ added: [], keys: [] });
         var keys = [], rest = list.slice();
         (S.custom || []).forEach(function (sec) {
             if (sec.n !== name || !rest.length) return;
-            while (rest.length && sec.basket.length < 15) { var s = rest.shift(); sec.basket.push({ s: s, n: s.replace(/\.(NS|BO)$/, '') }); }
+            while (rest.length && sec.basket.length < 15) sec.basket.push(rest.shift());
             keys.push(sec.k);
         });
         for (var i = 0; i < rest.length; i += 15) {
             var k = 'c_' + E.uid('');
-            S.custom.push({ k: k, n: name, short: name.replace(/\s+/g, '').slice(0, 8), g: 'custom', idx: [], q: name + ' stocks India', basket: rest.slice(i, i + 15).map(function (s) { return { s: s, n: s.replace(/\.(NS|BO)$/, '') }; }),
+            S.custom.push({ k: k, n: name, short: name.replace(/\s+/g, '').slice(0, 8), g: 'custom', idx: [], q: name + ' stocks India', basket: rest.slice(i, i + 15),
                 drivers: [], catalysts: ['Stocks you picked in the Buy & sell planner — followed so they have prices and a call'], risks: ['Small baskets swing more than the market'] });
             keys.push(k);
         }
         save();
         function idle() { return busy ? new Promise(function (r) { setTimeout(r, 700); }).then(idle) : Promise.resolve(); }
-        return idle().then(function () { return refresh(false); }).then(function () { return { added: list, keys: E.uniq(keys) }; });
+        return idle().then(function () { return refresh(false); }).then(function () { return { added: list.map(function (e) { return e.s; }), keys: E.uniq(keys) }; });
     }
+    /** What this PC has for a symbol: days of prices, where they came from (Yahoo, the NSE or BSE website), the last error. */
+    function priceInfo(sym) { var h = H[sym]; return h ? { days: h.s ? h.s.d.length : 0, src: h.src || (h.s ? 'Yahoo' : ''), err: h.err || '', at: h.at || 0 } : null; }
     /** Is this symbol in any sector basket or theme of yours? */
     function follows(sym) { return sectors().some(function (sec) { return (sec.basket || []).some(function (b) { return b.s === sym; }); }); }
 
     return {
-        mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground, addTheme: addTheme, follow: follow, follows: follows,
+        mountLauncher: mountLauncher, onShow: onShow, refresh: refresh, select: select, startBackground: startBackground, addTheme: addTheme, follow: follow, follows: follows, priceInfo: priceInfo,
         aiCard: aiCard, running: running, ticking: ticking, sectors: sectors, secOf: secOf, mounted: function () { return !!el; },
         state: function () { return { S: S, RES: RES, CAL: CAL, H: H, busy: busy, lastAt: lastAt, NIFTY: NIFTY, DRV: DRV, pxMode: pxMode, OUTLOOKS: OUTLOOKS, BRIEF: BRIEF }; }
     };

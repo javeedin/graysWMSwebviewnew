@@ -165,10 +165,11 @@ var ISPW = (function () {
                 add([{ sym: it.sym, n: it.n, pend: true }], 'search');
                 C.toast(it.n + ' added — reading its prices…');
                 paintBasket(); paintSteps(); paintNav();
-                A.followStock(it.sym).then(function () {
+                A.followStock(it.sym, it).then(function () {
                     var b = W.basket.filter(function (x) { return x.sym === it.sym; })[0], c = A.candOf(it.sym);
                     if (b) { b.pend = false; b.bad = !c; save(); }
-                    C.toast(c ? it.n + ' is in — ' + c.call.n + ' call, score ' + c.score : it.n + ': Yahoo has no prices for it yet — it is tried again later', c ? 'ok' : 'err');
+                    var fn = A.followNote(it.sym, it.n);
+                    C.toast(fn.text, fn.ok ? 'ok' : 'err');
                     if (W.step === 1) { paintBasket(); paintSecs(); }
                     paintSteps(); paintNav();
                 }, function (e) { C.toast(e.message, 'err'); });
@@ -287,8 +288,11 @@ var ISPW = (function () {
                 return '<div class="pw-bg"><div class="pw-bgh"><i style="background:' + (k ? cols[k] : CASH) + '"></i>' + esc(secName(k)) + ' <small class="muted">' + by[k].length + '</small></div>' +
                     by[k].map(function (r) {
                         var c = r.c;
-                        return '<div class="pw-bi"><span class="pw-bin"><b>' + esc(c ? c.n : r.b.n) + '</b> <span class="muted">' + esc(code(r.b.sym)) + '</span></span><span class="sp"></span>' +
-                            (c ? A.callChip(c.call) + ' <small class="muted">' + c.score + '</small>' : r.b.bad ? '<small class="pl-bad" title="Yahoo has no prices for it yet — it is tried again later">no prices yet</small>' : '<small class="muted"><i class="fas fa-circle-notch fa-spin"></i> reading prices</small>') +
+                        var why = !c && r.b.bad ? A.followNote(r.b.sym, r.b.n).text : '';
+                        var pi = window.ISX && ISX.priceInfo ? ISX.priceInfo(r.b.sym) : null, web = pi && /website/.test(pi.src || '') ? pi.src : '';
+                        return '<div class="pw-bi"><span class="pw-bin"><b title="' + esc(c ? c.n : r.b.n) + '">' + esc(c ? c.n : r.b.n) + '</b><small class="muted" title="Code ' + esc(code(r.b.sym)) + ' on the ' + A.exOf(r.b.sym) + (web ? ' · prices from the ' + web : '') + '">' +
+                            esc(code(r.b.sym)) + ' · ' + A.exOf(r.b.sym) + (web ? ' · ' + esc(web) : '') + A.newTag(c) + '</small></span><span class="sp"></span>' +
+                            (c ? A.callChip(c.call) + ' <small class="muted">' + c.score + '</small>' : r.b.bad ? '<small class="pl-bad" title="' + esc(why) + '">no prices yet</small>' : '<small class="muted"><i class="fas fa-circle-notch fa-spin"></i> reading prices</small>') +
                             '<button class="pw-rm" data-rm="' + esc(r.b.sym) + '" title="Take it out"><i class="fas fa-xmark"></i></button></div>';
                     }).join('') + '</div>';
             }).join('') + '</div>' +

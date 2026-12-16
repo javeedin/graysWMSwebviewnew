@@ -39,6 +39,14 @@ sB[200] = null; sB[201] = null;   // a gap
 const al = P.alignReturns([sA, sB, sC], bench);
 check('alignReturns: one window for all, gaps carried, days before a listing take the market', al.L === 499 && al.proxied[0] === 0 && al.proxied[1] === 0 && al.proxied[2] === 120 && al.lr[2][10] === al.rb[10], al.proxied);
 check('alignReturns: a carried gap gives the whole move on the day it resumes', near(al.lr[1][200 - al.start] + al.lr[1][201 - al.start] + al.lr[1][202 - al.start], Math.log(sB[202] / sB[199]), 1e-12));
+// a new listing: 56 days of its own, swinging about 2.5 × the market — the days before take the market's move × its own swings
+const sN = walk(0.1, 0.45, 1, bench).map((v, i) => i < 500 - 56 ? null : v), sT = walk(0.1, 0.45, 1, bench).map((v, i) => i < 500 - 10 ? null : v);
+const aN = P.alignReturns([sA, sN, sT], bench);
+const kN = aN.scale[1], iPre = 100;
+check('alignReturns: a new listing (56 days) takes the market × its own swings before it listed', aN.own[1] === 55 && aN.proxied[1] === 444 && kN > 1.5 && kN <= 3 && near(aN.lr[1][iPre], aN.rb[iPre] * kN, 1e-12) && aN.scale[0] === 1, { own: aN.own, scale: aN.scale });
+check('alignReturns: under 15 days of its own, or a year of it, the plain market move', aN.scale[2] === 1 && aN.lr[2][iPre] === aN.rb[iPre] && al.scale[2] === 1);
+const stN = P.stats(aN.lr[1], aN.rb);
+check('stats of a new listing: swings near its own, not the calm market\'s', stN.vol > P.stats(aN.rb, aN.rb).vol * 1.5, stN);
 const stA = P.stats(al.lr[0], al.rb), stB = P.stats(al.lr[1], al.rb);
 check('stats: volatility, beta against the market, growth over the window, the worst fall', stA.vol > 0.15 && stA.vol < 0.4 && stA.beta > 0.8 && stA.beta < 1.25 && stB.beta > stA.beta && stA.maxDD < 0 && stA.days === 499, [stA, stB]);
 const cv = P.covariance(al.lr);

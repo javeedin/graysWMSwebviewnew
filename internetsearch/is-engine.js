@@ -504,7 +504,117 @@
     function toCsv(columns, rows) { return [columns.map(csvCell).join(',')].concat((rows || []).map(function (r) { return r.map(csvCell).join(','); })).join('\r\n'); }
     function slug(s, max) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, max || 40) || 'search'; }
 
+    // ─────────────── the NSE and BSE websites (a second source when Yahoo has no prices for a stock) ───────────────
+    var MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    /** A date as the exchanges write it → ms at 11:30 IST that day (never the day before or after in India), or null.
+     *  '2026-12-16', '2026-12-16T00:00:00', '16-Dec-2026', '16-12-2026', '16/12/2026', 'Wed Dec 16 2026 00:00:00', 'Dec 16 2026'. */
+    function exDay(v) {
+        if (v == null || v === '') return null;
+        if (typeof v === 'number') return isFinite(v) ? v : null;
+        var s = String(v).trim(), m, y, mo, d;
+        if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) { y = +m[1]; mo = +m[2] - 1; d = +m[3]; }
+        else if ((m = s.match(/^(\d{1,2})[-\/ ]([A-Za-z]{3})[A-Za-z]*[-\/ ,]+(\d{4})/))) { y = +m[3]; mo = MON[m[2].toLowerCase()]; d = +m[1]; }
+        else if ((m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/))) { y = +m[3]; mo = +m[2] - 1; d = +m[1]; }
+        else if ((m = s.match(/(?:^|\s)([A-Za-z]{3})[A-Za-z]*\s+(\d{1,2}),?\s+(\d{4})/))) { y = +m[3]; mo = MON[m[1].toLowerCase()]; d = +m[2]; }
+        else return null;
+        if (mo == null || !(mo >= 0 && mo <= 11) || !(d >= 1 && d <= 31) || !(y > 1980 && y < 2200)) return null;
+        return Date.UTC(y, mo, d, 6, 0);
+    }
+    /** '1,234.50' / ' 1234.5 ' / 1234.5 → 1234.5; '-', '' → null. */
+    function exNum(v) {
+        if (v == null) return null;
+        if (typeof v === 'number') return isFinite(v) ? v : null;
+        var n = parseFloat(String(v).replace(/[,\s₹]/g, ''));
+        return isFinite(n) ? n : null;
+    }
+    function exDmy(ms) { var d = new Date(ms + 19800000); return ('0' + d.getUTCDate()).slice(-2) + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + d.getUTCFullYear(); }
+    /** from … to (ms) in windows of at most `maxDays` (the NSE history answers about a year at a time) → [{from, to}] as dd-mm-yyyy, oldest first. */
+    function exChunks(fromMs, toMs, maxDays) {
+        var out = [], step = (maxDays || 360) * 86400000, a = fromMs;
+        while (a <= toMs && out.length < 20) { var b = Math.min(toMs, a + step - 86400000); out.push({ from: exDmy(a), to: exDmy(b) }); a = b + 86400000; }
+        return out;
+    }
+    function exFirst(o, keys) { for (var i = 0; i < keys.length; i++) { var v = o[keys[i]]; if (v != null && v !== '' && v !== '-') return v; } return null; }
+    function exJson(j) { if (typeof j === 'string') { try { return JSON.parse(j); } catch (e) { return null; } } return j; }
+    /** points [{t, v}] → oldest first, one per day (the last wins), positive closes only. */
+    function exPoints(list) {
+        var m = {};
+        list.forEach(function (p) { if (p && p.t != null && p.v != null && p.v > 0) m[Math.floor((p.t + 19800000) / 86400000)] = p; });
+        return Object.keys(m).map(Number).sort(function (a, b) { return a - b; }).map(function (k) { return m[k]; });
+    }
+    /** NSE /api/search/autocomplete → listed shares [{code, name, isin, ex: 'NSE', sym: CODE.NS, src: 'NSE'}] (mutual funds, indices, derivatives left out). */
+    function nseHits(j) {
+        j = exJson(j); if (!j) return [];
+        var list = Array.isArray(j) ? j : (j.symbols || j.data || []), out = [], seen = {};
+        list.forEach(function (x) {
+            if (!x || typeof x !== 'object') return;
+            var code = String(x.symbol || x.Symbol || '').trim().toUpperCase();
+            var type = String(x.result_sub_type || x.result_type || x.type || '').toLowerCase();
+            if (!code || seen[code] || /^[^A-Z0-9]/.test(code) || /mf|mutual|index|deriv|fno|future|option|bond|etf/.test(type)) return;
+            if (x.result_type && !/symbol|equity/.test(String(x.result_type).toLowerCase())) return;
+            seen[code] = 1;
+            out.push({ code: code, name: decodeEntities(String(x.symbol_info || x.companyName || x.name || code)).trim(), isin: x.isin || x.ISIN || '', ex: 'NSE', sym: code + '.NS', src: 'NSE' });
+        });
+        return out;
+    }
+    /** NSE /api/quote-equity → {code, name, isin, series, listed (ms), price, prev}. */
+    function nseQuote(j) {
+        j = exJson(j); if (!j || typeof j !== 'object') return null;
+        var info = j.info || {}, meta = j.metadata || {}, pi = j.priceInfo || {};
+        var series = meta.series || (Array.isArray(info.activeSeries) ? info.activeSeries[0] : '') || '';
+        return { code: String(info.symbol || meta.symbol || '').toUpperCase(), name: info.companyName || '', isin: info.isin || meta.isin || '', series: String(series || '').toUpperCase(),
+            listed: exDay(meta.listingDate || info.listingDate), price: exNum(pi.lastPrice != null ? pi.lastPrice : pi.close), prev: exNum(pi.previousClose) };
+    }
+    /** NSE /api/historical/cm/equity (or historicalOR) → daily closes [{t, v}], oldest first. */
+    function nseHistory(j) {
+        j = exJson(j); if (!j) return [];
+        var list = Array.isArray(j) ? j : (j.data || j.Data || []), pts = [];
+        (Array.isArray(list) ? list : []).forEach(function (x) {
+            if (!x || typeof x !== 'object') return;
+            var t = exDay(exFirst(x, ['CH_TIMESTAMP', 'mTIMESTAMP', 'TIMESTAMP', 'Date', 'date', 'DATE1', 'TRADE_DATE']));
+            var v = exNum(exFirst(x, ['CH_CLOSING_PRICE', 'CLOSE_PRICE', 'close', 'Close', 'closePrice', 'CLOSE', 'CH_LAST_TRADED_PRICE']));
+            if (t != null && v != null) pts.push({ t: t, v: v });
+        });
+        return exPoints(pts);
+    }
+    /** BSE getQouteSearch.aspx (an HTML list of links …/stock-share-price/<name>/<code>/<scrip code>/) → [{code, sc, name, isin, ex: 'BSE', sym: CODE.BO, src: 'BSE'}]. */
+    function bseHits(html) {
+        var out = [], seen = {}, re = /<a\b[^>]*href\s*=\s*["']([^"']*stock-share-price\/([^\/"']+)\/([^\/"']+)\/(\d{5,6})\/?)["'][^>]*>([\s\S]*?)<\/a>/gi, m;
+        while ((m = re.exec(String(html || '')))) {
+            var sc = m[4], code = decodeURIComponent(m[3]).toUpperCase().replace(/[^A-Z0-9&\-]/g, '');
+            if (seen[sc]) continue;
+            var inner = m[5], isin = (inner.match(/\bIN[A-Z0-9]{10}\b/) || [''])[0];
+            var parts = inner.split(/<br\s*\/?>/i), name = stripTags(decodeEntities(parts.length > 1 ? parts.slice(1).join(' ') : '')).replace(/\s+/g, ' ').trim();
+            if (!name) name = m[2].replace(/-/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+            seen[sc] = 1;
+            out.push({ code: code || sc, sc: sc, name: name, isin: isin, ex: 'BSE', sym: (code || sc) + '.BO', src: 'BSE' });
+        }
+        return out;
+    }
+    /** BSE StockReachGraph (Data = a JSON text of [{dttm, vale1}]) → daily closes [{t, v}], oldest first. */
+    function bseHistory(j) {
+        j = exJson(j); if (!j) return [];
+        var list = Array.isArray(j) ? j : exJson(j.Data != null ? j.Data : j.data);
+        if (!Array.isArray(list)) return [];
+        var pts = [];
+        list.forEach(function (x) {
+            if (!x || typeof x !== 'object') return;
+            var t = exDay(exFirst(x, ['dttm', 'Date', 'date', 'DT_TM'])), v = exNum(exFirst(x, ['vale1', 'close', 'Close', 'value', 'Value']));
+            if (t != null && v != null) pts.push({ t: t, v: v });
+        });
+        return exPoints(pts);
+    }
+    /** BSE getScripHeaderData → {name, price, prev}. */
+    function bseQuote(j) {
+        j = exJson(j); if (!j || typeof j !== 'object') return null;
+        var h = j.Header || {}, c = j.CurrRate || {};
+        return { name: (j.Cmpname && (j.Cmpname.FullN || j.Cmpname.ShortN)) || h.ScripName || '', price: exNum(c.LTP != null ? c.LTP : h.LTP), prev: exNum(h.PrevClose) };
+    }
+    /** Did an exchange website refuse us (its firewall page, a login wall) rather than answer? */
+    function exRefused(status, body) { return status === 401 || status === 403 || /<title>\s*Access Denied/i.test(String(body || '').slice(0, 600)); }
+
     return {
+        exDay: exDay, exNum: exNum, exChunks: exChunks, nseHits: nseHits, nseQuote: nseQuote, nseHistory: nseHistory, bseHits: bseHits, bseHistory: bseHistory, bseQuote: bseQuote, exRefused: exRefused,
         esc: esc, fold: fold, tokenize: tokenize, parseQuery: parseQuery, domainOf: domainOf, normUrl: normUrl,
         decodeEntities: decodeEntities, stripTags: stripTags, toTime: toTime, relTime: relTime, sinceOf: sinceOf,
         TYPES: TYPES, merge: merge, filterItems: filterItems, sortItems: sortItems, countBy: countBy, highlight: highlight,

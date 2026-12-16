@@ -121,7 +121,19 @@
      * closes [[...]] aligned to one calendar (nulls allowed), bench [...] → daily log returns over a common window:
      * {L, lr: [Float64Array], rb: Float64Array, proxied: [n days filled with the bench], start}. Gaps are carried
      * forward; days before a stock listed (or with no price) take the market's move so the window stays long.
+     * A new listing (fewer than a year of its own days, at least 15) takes the market's move scaled to its own swings —
+     * own / market volatility on the days it traded, 0.6–3 — so a lively new stock is not simulated as calm as Nifty
+     * (`scale` [], 1 = plain market move; `own` [] = days of its own).
      */
+    /** Standard deviation of x over the days where mask[t] === want. */
+    function sdOf(x, mask, want) {
+        var n = 0, m = 0, v = 0, t;
+        for (t = 0; t < x.length; t++) if (mask[t] === want) { m += x[t]; n++; }
+        if (n < 2) return 0;
+        m /= n;
+        for (t = 0; t < x.length; t++) if (mask[t] === want) v += (x[t] - m) * (x[t] - m);
+        return Math.sqrt(v / (n - 1));
+    }
     function alignReturns(closes, bench, maxDays) {
         var n = bench.length, cap = maxDays || 500;
         function ffill(c) { var out = new Array(n), last = null; for (var i = 0; i < n; i++) { var v = c && c[i] != null && c[i] > 0 ? c[i] : null; if (v != null) last = v; out[i] = v != null ? v : last; } return out; }
@@ -130,17 +142,23 @@
         var start = Math.max(first, n - cap), L = n - start;
         var rb = new Float64Array(L);
         for (var t = 0; t < L; t++) { var i = start + t; rb[t] = B[i] != null && B[i - 1] != null ? Math.log(B[i] / B[i - 1]) : 0; }
-        var lr = [], proxied = [];
+        var lr = [], proxied = [], scale = [], own = [];
         closes.forEach(function (c) {
-            var F = ffill(c), a = new Float64Array(L), px = 0;
+            var F = ffill(c), a = new Float64Array(L), px = 0, has = new Uint8Array(L);
             for (var t2 = 0; t2 < L; t2++) {
                 var j = start + t2;
-                if (F[j] != null && F[j - 1] != null) a[t2] = Math.log(F[j] / F[j - 1]);
+                if (F[j] != null && F[j - 1] != null) { a[t2] = Math.log(F[j] / F[j - 1]); has[t2] = 1; }
                 else { a[t2] = rb[t2]; px++; }
             }
-            lr.push(a); proxied.push(px);
+            var k = 1, nOwn = L - px;
+            if (px > 0 && nOwn >= 15 && nOwn < 250) {
+                var so = sdOf(a, has, 1), sb = sdOf(rb, has, 1);
+                if (so > 0 && sb > 0) k = clamp(so / sb, 0.6, 3);
+                if (k !== 1) for (var t3 = 0; t3 < L; t3++) if (!has[t3]) a[t3] = rb[t3] * k;
+            }
+            lr.push(a); proxied.push(px); scale.push(k); own.push(nOwn);
         });
-        return { L: L, lr: lr, rb: rb, proxied: proxied, start: start };
+        return { L: L, lr: lr, rb: rb, proxied: proxied, scale: scale, own: own, start: start };
     }
     /** One asset's daily log returns (+ the bench's) → {vol a year, cagr over the window, beta, maxDD}. */
     function stats(lr, rb) {

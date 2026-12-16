@@ -78,6 +78,7 @@ var ISPL = (function () {
         cands.forEach(function (c) {
             var al = P.alignReturns([c.c], cal.bench), s = P.stats(al.lr[0], al.rb);
             c.vol = s ? s.vol : null; c.beta = s ? s.beta : null; c.cagrHist = s ? s.cagr : null; c.maxDD = s ? s.maxDD : null; c.proxied = al.proxied[0];
+            c.own = al.own[0] + 1; c.scaleK = al.scale[0]; c.isNew = c.proxied > 0 && c.own < 200;   // own = days of its own prices (a year from the BSE website is not "new")
             var L = c.c.length - 1; while (L >= 0 && c.c[L] == null) L--;
             var j = L - 63; while (j >= 0 && c.c[j] == null) j--;
             c.ret3 = L >= 0 && j >= 0 && c.c[j] > 0 ? c.c[L] / c.c[j] - 1 : null;
@@ -121,8 +122,29 @@ var ISPL = (function () {
             return v;
         });
     }
+    /** The NSE and BSE websites' own search (when Yahoo finds nothing): shares only, NSE first, the same company once (ISIN / code / name). */
+    function exHits(t) {
+        var q = cleanQ(t), k = 'ex|' + q.toLowerCase();
+        if (q.length < 2) return Promise.resolve({ v: [], err: '' });
+        if (SQ[k] && Date.now() - SQ[k].at < 600000) return Promise.resolve(SQ[k].v);
+        var qq = q.replace(/[^\p{L}\p{N} &.'()\-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+        return Promise.all([C.exchange('NSE', 'search', { q: qq }), C.exchange('BSE', 'search', { q: qq })]).then(function (rs) {
+            var nse = rs[0].ok ? E.nseHits(rs[0].body) : [], bse = rs[1].ok ? E.bseHits(rs[1].body) : [], seen = {}, out = [];
+            nse.concat(bse).forEach(function (x) {
+                var keys = [x.isin && 'i' + x.isin, 'c' + x.code, 'n' + String(x.name || '').toLowerCase().replace(/\b(limited|ltd)\b\.?/g, '').replace(/[^a-z0-9]/g, '')].filter(Boolean);
+                if (keys.some(function (y) { return seen[y]; })) return;
+                keys.forEach(function (y) { seen[y] = 1; });
+                out.push({ sym: x.sym, n: String(x.name || x.code).slice(0, 48), exch: x.ex, src: x.src, sc: x.sc || '' });
+            });
+            var errs = [rs[0], rs[1]].map(function (r, i) { return r.ok ? '' : (i ? 'BSE' : 'NSE') + ': ' + (r.error || 'no answer'); }).filter(Boolean);
+            var v = { v: out, err: out.length ? '' : errs.join(' · ') };
+            if (out.length || !errs.length) SQ[k] = { at: Date.now(), v: v };
+            return v;
+        });
+    }
     /**
-     * A search box for stocks: the followed ones at once, then any NSE / BSE share from Yahoo (followed on pick, so they get prices and a call).
+     * A search box for stocks: the followed ones at once, then any NSE / BSE share from Yahoo (followed on pick, so they get prices and a call);
+     * when Yahoo finds nothing (or on request) the NSE and BSE websites' own search.
      * o = {placeholder, skip(sym) → true to hide, pick(item) — item {sym, n, cand (followed) | web: true}, focus}
      */
     function searchBox(host, o) {
@@ -133,18 +155,35 @@ var ISPL = (function () {
             var c = it.cand;
             if (c) return '<div data-i="' + i + '"><b>' + esc(c.n) + '</b> <span class="muted">' + esc(code(c.sym)) + ' · ' + esc(c.sn) + '</span><span class="sp"></span>' + callChip(c.call) + '<small>' + c.score + '</small></div>';
             var fol = window.ISX && ISX.follows && ISX.follows(it.sym);
-            return '<div data-i="' + i + '" class="pl-sgw"><b>' + esc(it.n) + '</b> <span class="muted">' + esc(code(it.sym)) + ' · ' + it.exch + '</span><span class="sp"></span><small class="pl-sgn">' + (fol ? '<i class="fas fa-circle-notch fa-spin"></i> reading its prices' : '<i class="fas fa-plus"></i> add — its prices and call are read') + '</small></div>';
+            return '<div data-i="' + i + '" class="pl-sgw"><b>' + esc(it.n) + '</b> <span class="muted">' + esc(code(it.sym)) + ' · ' + it.exch + '</span>' +
+                (it.src ? '<span class="pl-exsrc" title="Found on the ' + it.src + ' website (Yahoo does not list it) — its prices are read from there">' + it.src + ' website</span>' : '') + '<span class="sp"></span><small class="pl-sgn">' + (fol ? '<i class="fas fa-circle-notch fa-spin"></i> reading its prices' : '<i class="fas fa-plus"></i> add — its prices and call are read') + '</small></div>';
         }
-        function paint(loc, web, busy, err) {
+        var last = { loc: [], web: [] };
+        function paint(loc, web, busy, err, ex) {
+            last = { loc: loc, web: web };
             items = loc.map(function (c) { return { sym: c.sym, n: c.n, cand: c }; }).concat(web.map(function (w) { return Object.assign({ web: true }, w); }));
             cur = items.length ? 0 : -1;
             var html = loc.length ? '<div class="pl-sgh">Followed — with a call today</div>' + loc.map(function (c, i) { return row(items[i], i); }).join('') : '';
             if (web.length) html += '<div class="pl-sgh">More NSE / BSE shares</div>' + web.map(function (w, j) { return row(items[loc.length + j], loc.length + j); }).join('');
-            if (busy) html += '<div class="pl-sgh muted"><i class="fas fa-circle-notch fa-spin"></i> searching every NSE share…</div>';
+            if (busy) html += '<div class="pl-sgh muted"><i class="fas fa-circle-notch fa-spin"></i> ' + (busy === 'ex' ? 'searching the NSE and BSE websites…' : 'searching every NSE share…') + '</div>';
             if (err) html += '<div class="pl-sgh pl-bad">' + esc(err) + '</div>';
+            if (!busy && ex && cleanQ(q.value).length >= 2) html += '<div class="pl-sgh pl-sgex" data-ex="1"><i class="fas fa-building-columns"></i> ' + (web.length || loc.length ? 'Not here? ' : '') + 'Search the NSE and BSE websites</div>';
             if (!html) html = '<div class="pl-sgh muted">No share matches “' + esc(cleanQ(q.value)) + '”</div>';
             sg.innerHTML = html; sg.hidden = false; mark();
             each(sg, '[data-i]', function (d) { d.onmousedown = function (e) { e.preventDefault(); choose(+d.getAttribute('data-i')); }; });
+            each(sg, '[data-ex]', function (d) { d.onmousedown = function (e) { e.preventDefault(); askEx(); }; });
+        }
+        function fresh(list, have) { return list.filter(function (x) { return !have[x.sym] && !candOf(x.sym) && !(o.skip && o.skip(x.sym)); }); }
+        /** The NSE / BSE websites for what is typed (automatic when Yahoo found nothing, else from the last row). */
+        function askEx(yErr) {
+            var v = q.value, my = seq, loc = last.loc, web = last.web, have = {};
+            loc.concat(web).forEach(function (x) { have[x.sym] = 1; have[code(x.sym)] = 1; });
+            paint(loc, web, 'ex');
+            exHits(v).then(function (r) {
+                if (my !== seq) return;
+                var add = fresh(r.v, have).filter(function (x) { return !have[code(x.sym)]; }).slice(0, 8);
+                paint(loc, web.concat(add), false, add.length ? '' : (r.err ? 'The NSE / BSE websites: ' + r.err : yErr || 'Not on the NSE or BSE website either'));
+            }, function (e) { if (my === seq) paint(loc, web, false, 'The NSE / BSE websites did not answer (' + e.message + ')'); });
         }
         function mark() { each(sg, '[data-i]', function (d) { d.classList.toggle('on', +d.getAttribute('data-i') === cur); }); }
         function choose(i) {
@@ -163,8 +202,15 @@ var ISPL = (function () {
             t = setTimeout(function () {
                 webHits(v).then(function (w) {
                     if (my !== seq) return;
-                    paint(loc, w.filter(function (x) { return !have[x.sym] && !candOf(x.sym) && !(o.skip && o.skip(x.sym)); }).slice(0, 8), false);
-                }, function (e) { if (my === seq) paint(loc, [], false, 'The NSE search did not answer (' + e.message + ') — only the followed stocks are shown'); });
+                    var web = fresh(w, have).slice(0, 8);
+                    if (!web.length && !loc.length && cleanQ(v).length >= 3) { last = { loc: loc, web: [] }; askEx(); return; }
+                    paint(loc, web, false, '', true);
+                }, function (e) {
+                    if (my !== seq) return;
+                    last = { loc: loc, web: [] };
+                    if (cleanQ(v).length >= 3) askEx('Yahoo did not answer (' + e.message + ')');
+                    else paint(loc, [], false, 'Yahoo did not answer (' + e.message + ') — only the followed stocks are shown');
+                });
             }, 280);
         };
         q.onkeydown = function (e) {
@@ -179,9 +225,25 @@ var ISPL = (function () {
         return q;
     }
     /** A share that is not followed yet: it joins Sectors › My picks so the Sectors tab reads its prices and gives it a call. */
-    function followStock(sym) {
+    /** The exchange a symbol trades on (Yahoo suffix .BO = BSE, else NSE). */
+    function exOf(sym) { return /\.BO$/i.test(sym) ? 'BSE' : 'NSE'; }
+    /** A small "new · 56 days" tag for a recent listing (its call has low confidence). */
+    function newTag(c) {
+        if (!c || !c.isNew) return '';
+        return ' <small class="pl-new" title="Listed recently: only ' + c.own + ' days of its own prices. Its call has low confidence, and the simulation fills the time before its listing with Nifty\'s moves' +
+            (c.scaleK && Math.abs(c.scaleK - 1) > 0.05 ? ' × ' + c.scaleK.toFixed(1) + ' (its own swings so far)' : '') + '.">new · ' + c.own + ' days</small>';
+    }
+    /** After a stock was followed: what to tell the person (it has a call, too few days, or no prices and why). */
+    function followNote(sym, n) {
+        var c = candOf(sym), pi = window.ISX && ISX.priceInfo ? ISX.priceInfo(sym) : null, src = pi && pi.src && pi.src !== 'Yahoo' ? ' · prices from the ' + pi.src : '';
+        if (c) return { ok: true, text: (n || c.n) + ' is in — ' + c.call.n + ' call, score ' + c.score + (c.isNew ? ' (a new listing: ' + c.own + ' days of prices, low confidence)' : '') + src };
+        if (pi && pi.days) return { ok: false, text: (n || code(sym)) + ': only ' + pi.days + ' days of prices so far — it gets a call from 15 days' + src };
+        return { ok: false, text: (n || code(sym)) + ': no prices — ' + (pi && pi.err ? pi.err.replace(/\.$/, '') : 'none found yet') + '. It is tried again later.' };
+    }
+    /** `it` = a symbol, or a search hit {sym, n, sc} (a share found on the BSE website keeps its scrip code). */
+    function followStock(sym, it) {
         if (!window.ISX || !ISX.follow) return Promise.reject(new Error('The Sectors tab is not ready'));
-        return ISX.follow([sym]).then(function (r) { DATA = null; return r; });
+        return ISX.follow([it && typeof it === 'object' ? { s: sym, n: it.n, sc: it.sc } : sym]).then(function (r) { DATA = null; return r; });
     }
 
     // ─────────────── the inputs ───────────────
@@ -217,6 +279,11 @@ var ISPL = (function () {
         var ranked = P.rankSectors(D.secs, inp.risk);
         var pk = P.pickStocks(D.cands, ranked, { risk: inp.risk, mode: inp.mode, sectors: inp.sectors, stocks: inp.stocks, exclude: inp.exclude, maxStocks: inp.maxStocks, add: inp.add, boost: inp.boost });
         if (!pk.picks.length) return { empty: true, inp: inp, need: need, ranked: ranked, pk: pk };
+        pk.picks.forEach(function (p) {
+            if (!p.isNew) return;
+            var t = 'has only ' + p.own + ' days of prices (a new listing) — before that the simulation uses Nifty\'s moves' + (p.scaleK && Math.abs(p.scaleK - 1) > 0.05 ? ' × ' + p.scaleK.toFixed(1) + ' (its own swings so far)' : '') + '; its call has low confidence';
+            if (pk.notes.indexOf(p.n + ' ' + t) < 0) pk.notes.push(p.n + ' ' + t);
+        });
         var mkt = P.MARKET[inp.market] || P.MARKET.normal;
         var picks = pk.picks.map(function (p) {
             var e = P.expReturn({ score: p.score, conf: p.conf, secScore: p.secScore, beta: p.beta, cagrHist: p.cagrHist }, { market: mkt.r, rf: S.tax.cashRate / 100 });
@@ -562,7 +629,7 @@ var ISPL = (function () {
             return;
         }
         box.innerHTML = '<div class="pl-sbox"></div>' +
-            '<div class="pl-chips">' + S.stocks.map(function (s) { var c = candOf(s); return '<span class="pl-chip on">' + esc(c ? c.n : code(s)) + (c ? ' ' + callChip(c.call) : ' <small><i class="fas fa-circle-notch fa-spin"></i> reading prices</small>') + ' <a href="#" data-rm="' + esc(s) + '" title="Remove">✕</a></span>'; }).join('') + '</div>' +
+            '<div class="pl-chips">' + S.stocks.map(function (s) { var c = candOf(s), pi = !c && window.ISX && ISX.priceInfo ? ISX.priceInfo(s) : null; return '<span class="pl-chip on">' + esc(c ? c.n : code(s)) + (c ? ' ' + callChip(c.call) + newTag(c) : pi && pi.err && !pi.days ? ' <small class="pl-bad" title="' + esc(pi.err) + ' — it is tried again later">no prices</small>' : ' <small><i class="fas fa-circle-notch fa-spin"></i> reading prices</small>') + ' <a href="#" data-rm="' + esc(s) + '" title="Remove">✕</a></span>'; }).join('') + '</div>' +
             '<small class="pl-hint">' + (S.stocks.length ? S.stocks.length + ' picked — the planner decides how much in each' : 'Pick the stocks — any NSE share; the planner sizes them and simulates the plan') + '</small>';
         searchBox(box.querySelector('.pl-sbox'), {
             skip: function (sym) { return S.stocks.indexOf(sym) >= 0; },
@@ -570,7 +637,7 @@ var ISPL = (function () {
                 if (S.stocks.indexOf(it.sym) < 0) S.stocks.push(it.sym);
                 save(); paintPick(); paintHints();
                 var nq = el.querySelector('.pl-sq'); if (nq) nq.focus();
-                if (it.web) followStock(it.sym).then(function () { paintPick(); C.toast(candOf(it.sym) ? it.n + ' — prices read, it has a call now' : it.n + ': no prices from Yahoo yet — it is tried again later', candOf(it.sym) ? 'ok' : 'err'); }, function (e) { C.toast(e.message, 'err'); });
+                if (it.web) followStock(it.sym, it).then(function () { paintPick(); var fn = followNote(it.sym, it.n); C.toast(fn.text, fn.ok ? 'ok' : 'err'); }, function (e) { C.toast(e.message, 'err'); });
             }
         });
         each(box, '[data-rm]', function (a) { a.onclick = function (e) { e.preventDefault(); S.stocks = S.stocks.filter(function (x) { return x !== a.getAttribute('data-rm'); }); save(); paintPick(); }; });
@@ -2124,7 +2191,7 @@ var ISPL = (function () {
         return {
             data: data, build: build, candOf: candOf, secInfo: secInfo, today: today, monthDate: monthDate, dayDate: dayDate, code: code, callChip: callChip, inr: inr, pct: pct,
             settings: function () { return S; }, taxSet: taxSet, conf: function () { return +S.conf || 0.6; }, cashRate: function () { return S.tax.cashRate / 100; },
-            searchBox: searchBox, followStock: followStock, realityOf: realityOf, goalValue: goalValue, rateTo: rateTo, holdFor: holdFor,
+            searchBox: searchBox, followStock: followStock, followNote: followNote, newTag: newTag, exOf: exOf, realityOf: realityOf, goalValue: goalValue, rateTo: rateTo, holdFor: holdFor,
             drawFan: drawFan, legendHtml: legendHtml, ringSvg: ringSvg, tile: tile, mShort: mShort,
             planFromRes: planFromRes, addPlan: addPlan, confirmBuy: confirmBuy,
             open: function (id) { OPEN = id; setView('saved'); }, setView: setView, view: function () { return view; },
